@@ -190,7 +190,8 @@ int VatReport::loadYear(int year)
 
     XmlIndexDb indx;
     int cnt{0};
-    const QList<DocDigest> digests = indx.digestsOfYear(year);
+    QList<DocDigest> digests = indx.digestsOfYear(year);
+    digests.append(indx.digestsOfYear(year + 1));
     for (const DocDigest &digest : digests) {
         const QDate d = digest.rawDate();
         // countsForVat checks if it is an invoice
