@@ -34,9 +34,7 @@
  *
  * The locking itself is done by a FileLockBackend, which is created by the
  * backend factory. By default, that is a LocalFileLockBackend, which works with
- * lock files and is suitable for local disks and NFS or SMB shares. For a v2 dir
- * that is synced with a sync client, a backend that locks on the server can be
- * installed with setBackendFactory(), without changes to the users of this class.
+ * lock files and is suitable for local disks and NFS or SMB shares.
  *
  * Locks are meant to be held only for a short time, ie. while a file is
  * read and written. The lock is released when the object is destroyed.

@@ -30,6 +30,7 @@
 #include <QComboBox>
 #include <QStackedWidget>
 #include <QContextMenuEvent>
+#include <QTimer>
 
 #include <KLocalizedString>
 
@@ -42,10 +43,19 @@
 #include "kraftdb.h"
 #include "docdigestdetailview.h"
 #include "kraftsettings.h"
+#include "xmlindexdb.h"
+
+namespace {
+// interval to check the document files for changes by other users
+const int RefreshIntervalMs = 60 * 1000;
+// do not check more often than that, ie. when the application gets activated
+const int MinRefreshDistanceMs = 10 * 1000;
+}
 AllDocsView::AllDocsView( QWidget *parent )
 : QWidget( parent ),
   mTableModel(0),
-  mDateModel(0)
+  mDateModel(0),
+  mRefreshTimer(nullptr)
 {
   QVBoxLayout *box = new QVBoxLayout;
   setLayout( box );
@@ -270,6 +280,27 @@ void AllDocsView::slotBuildView()
     _dateView->setEditTriggers( QAbstractItemView::NoEditTriggers );
     _dateView->setExpandsOnDoubleClick( false );
 
+    expandCurrentMonth();
+
+    // The document files might be changed by other users of a shared or synced
+    // v2 dir. Check for changes regularly and when the application gets activated.
+    if (!mRefreshTimer) {
+        mRefreshTimer = new QTimer(this);
+        mRefreshTimer->setInterval(RefreshIntervalMs);
+        connect(mRefreshTimer, &QTimer::timeout, this, &AllDocsView::slotRefreshFromDisk);
+        mRefreshTimer->start();
+
+        connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive) {
+                slotRefreshFromDisk();
+            }
+        });
+        mLastRefresh.start();
+    }
+}
+
+void AllDocsView::expandCurrentMonth()
+{
     // expand the current year and month
     QModelIndex startIdx = mDateModel->index(0,DocBaseModel::Treestruct_Year, QModelIndex());
     QModelIndexList yearIndexes = mDateModel->match(startIdx, Qt::DisplayRole,
@@ -288,6 +319,55 @@ void AllDocsView::slotBuildView()
             _dateView->setExpanded(rIdx, true);
         }
     }
+}
+
+void AllDocsView::slotRefreshFromDisk()
+{
+    if (!mTableModel || !mDateModel) {
+        return;
+    }
+    if (mLastRefresh.isValid() && mLastRefresh.elapsed() < MinRefreshDistanceMs) {
+        return;
+    }
+    mLastRefresh.start();
+
+    XmlIndexDb indx;
+    if (!indx.refresh()) {
+        return; // nothing changed
+    }
+    qDebug() << "Document files were changed on disk, reloading the document list";
+
+    const QString currentUuid = mCurrentlySelected.isValid() ? currentDocumentUuid() : QString();
+    mCurrentlySelected = QModelIndex();
+
+    static_cast<DocBaseModel*>(mTableModel->sourceModel())->resetData();
+    static_cast<DocBaseModel*>(mDateModel->sourceModel())->resetData();
+
+    expandCurrentMonth();
+    if (!currentUuid.isEmpty()) {
+        selectDocument(currentUuid);
+    }
+}
+
+void AllDocsView::selectDocument(const QString& uuid)
+{
+    const bool isTable = _stack->currentIndex() == 0;
+    QAbstractItemView *view = isTable ? static_cast<QAbstractItemView*>(_tableView) : static_cast<QAbstractItemView*>(_dateView);
+    DocumentFilterModel *model = isTable ? mTableModel : mDateModel;
+
+    const QModelIndex start = model->index(0, DocumentModel::Document_Uuid, QModelIndex());
+    const QModelIndexList hits = model->match(start, Qt::DisplayRole, uuid, 1,
+                                              Qt::MatchExactly | Qt::MatchRecursive);
+    if (hits.isEmpty()) {
+        return; // the document was removed
+    }
+    const QModelIndex idx = hits.first().siblingAtColumn(0);
+    if (!isTable) {
+        _dateView->expand(idx.parent());
+        _dateView->expand(idx.parent().parent());
+    }
+    view->setCurrentIndex(idx);
+    view->scrollTo(idx);
 }
 
 void AllDocsView::slotUpdateView(DocGuardedPtr doc)

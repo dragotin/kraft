@@ -161,12 +161,40 @@ private Q_SLOTS:
         // a sync client created a conflict file
         QVERIFY(QFile::copy(xmlDir + "/05/" + uuidMoved + ".xml", xmlDir + "/06/" + uuidMoved + " (conflicted copy).xml"));
 
-        _indx->refresh();
+        QVERIFY(_indx->refresh());
+        // nothing changed since the last refresh
+        QVERIFY(!_indx->refresh());
 
         QCOMPARE(_indx->xmlPathByUuid(uuidMoved).filePath(), xmlDir + "/05/" + uuidMoved + ".xml");
         QVERIFY(_indx->xmlPathByIdent(identRemoved).filePath().isEmpty());
         // added in addAndUpdateEntry without a file
         QVERIFY(_indx->xmlPathByUuid("aaaaaaaa-1111-2222-3333-444444444444").filePath().isEmpty());
+    }
+
+    // a file changed with the same mtime, ie. within the mtime resolution of SMB,
+    // is detected through its changed size
+    void refreshDetectsSizeChangeWithSameMtime()
+    {
+        const QString uuid{"18dd2db9-4b14-5cbc-aee5-8ad02ad0063d"};
+        const QString fileName = _indx->xmlPathByUuid(uuid).filePath();
+        QFile file(fileName);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QByteArray content = file.readAll();
+        const QDateTime mtime = file.fileTime(QFileDevice::FileModificationTime);
+        file.close();
+
+        QVERIFY(content.contains("Am Oberberg 12\n"));
+        content.replace("Am Oberberg 12\n", "Am Oberberg 123\n");
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QVERIFY(file.write(content) == content.size());
+        QVERIFY(file.flush()); // otherwise close() writes and sets a new mtime
+        QVERIFY(file.setFileTime(mtime, QFileDevice::FileModificationTime));
+        file.close();
+        QCOMPARE(QFileInfo(fileName).lastModified().toMSecsSinceEpoch(), mtime.toMSecsSinceEpoch());
+
+        QVERIFY(_indx->refresh());
+        const DocDigest d = _indx->findDigest("2026", uuid);
+        QVERIFY(d.clientAddress().contains("Am Oberberg 123"));
     }
 
 private:

@@ -65,6 +65,9 @@ private:
 
   Ui::NumberCycleEditBase *mBaseWidget;
   QStringList mRemovedCycles;
+  // the lister the cycles were loaded with. It is also used for saving, so that
+  // changes done by other users while the dialog was open are detected.
+  NumberCycles mNcs;
   XmlDirLister<NumberCycle>::Map mNumberCycles;
   QString mSelectedCycle;
 

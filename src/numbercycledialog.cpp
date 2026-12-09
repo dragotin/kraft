@@ -115,10 +115,9 @@ NumberCycleDialog::NumberCycleDialog( QWidget *parent, const QString& initType )
 
 void NumberCycleDialog::loadCycles()
 {
-    NumberCycles ncs;
     mBaseWidget->mCycleListBox->clear();
 
-    for(const auto& nc : ncs.map()) {
+    for(const auto& nc : mNcs.map()) {
         mNumberCycles[nc.name()] = nc;
         mBaseWidget->mCycleListBox->addItem( nc.name() );
     }
@@ -264,8 +263,7 @@ void NumberCycleDialog::accept()
     // get the changed stuff from the gui elements
     updateCycleDataFromGUI();
 
-    NumberCycles ncs;
-    auto res = ncs.saveAll(mNumberCycles);
+    auto res = mNcs.saveAll(mNumberCycles);
 
     if (res == NumberCycles::SaveResult::Conflict) {
         QMessageBox::warning(this, i18n("Number Cycles"),

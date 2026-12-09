@@ -158,6 +158,16 @@ public:
         return res;
     }
 
+    // Saves all modified items of newMap and deletes the files of the items that
+    // are known to this lister, but are not in newMap anymore.
+    // newMap has to be derived from map() of this lister: Only items that were
+    // loaded by this lister are deleted. Items that other users created on disk
+    // in the meantime are unknown here and thus kept. Items that were changed on
+    // disk since they were loaded are neither overwritten nor deleted, the result
+    // is Conflict then.
+    // Use the same lister object for loading and saving, ie. keep it as a member
+    // of a dialog. A new lister would load the current disk state on save and
+    // could not detect changes of others.
     SaveResult saveAll(Map newMap, const QString& baseDir = QString()) {
         ensureLoaded();
         SaveResult res{SaveResult::SaveOk};
