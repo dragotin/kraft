@@ -90,8 +90,6 @@ public:
 private:
 
     int increaseLocalCounter(const QString& nc);
-    bool tryLock();
-    void unlock();
 };
 
 

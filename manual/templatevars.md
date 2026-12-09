@@ -43,12 +43,12 @@ Entenhausener Weg 42
 |doc.bruttoSumStr |Brutto sum localized as user string |507,29 €
 |doc.buyerReference |Buyer reference string, mainly for XRechnung |04011000-1234512345-06
 |doc.clientUid |UID of the client/customer |BMhh9EhLwr
-|doc.dateStr |Date as localized string according to user settings |27.01.2011
+|doc.dateStr |Date as localized string according to user settings |27.01.11
 |doc.dateStrISO |date string ISO formatted, for XRechnung |2011-01-27
 |doc.docIDStr |Document ID as string |f4deb784-6131-4e49-bd6d-92bd1355ea4d
 |doc.docIdentifier |Human readable document identifier, e.g. &#39;Invoice 2026-001&#39; or a draft marker |Rechnung 20110127
 |doc.docType |Localized document type, e.g. Invoice, Offer or Delivery Receipt |Rechnung
-|doc.dueDateStr |Payment due date as localized string according to user settings, empty if not set |17.02.2011
+|doc.dueDateStr |Payment due date as localized string according to user settings, empty if not set |17.02.11
 |doc.dueDateStrISO |Payment due date, ISO formatted, for XRechnung |2011-02-17
 |doc.fullTaxNettoSumNum | |162.57
 |doc.fullTaxPercentNum |Full tax rate in percent as numerical value, not localized |19.00
@@ -93,10 +93,10 @@ Entenhausener Weg 42
 |doc.taxPercentStr |Applicable tax rate in percent localized as user string |
 |doc.taxSumNum |Total tax amount as numerical value, not localized |51.42
 |doc.taxSumStr |Total tax amount localized as user string |51,42 €
-|doc.timeOfSupplyEnd |End of the time of supply as localized string according to user settings |23.11.2019
+|doc.timeOfSupplyEnd |End of the time of supply as localized string according to user settings |23.11.19
 |doc.timeOfSupplyEndISO |End of the time of supply, ISO formatted, for XRechnung |2019-11-23
 |doc.timeOfSupplyMultiDay |True if the time of supply spans more than a single day |true
-|doc.timeOfSupplyStart |Start of the time of supply as localized string according to user settings |21.11.2019
+|doc.timeOfSupplyStart |Start of the time of supply as localized string according to user settings |21.11.19
 |doc.timeOfSupplyStartISO |Start of the time of supply, ISO formatted, for XRechnung |2019-11-21
 |doc.timeOfSupplyValid |True if a valid time of supply is set on the document |true
 
@@ -176,15 +176,16 @@ Entenhausener Weg 42
 |===
 | Name of Variable |Description | Example Value
 
-|me.ACCOUNTNAME |Name of the holder of the own bank account |Goofy Enterprises
-|me.BIC |BIC of the own bank account |BYLADEM1001
+|me.ACCOUNTNAME |Name of the holder of the own bank account |
+|me.BIC |BIC of the own bank account |
+|me.BUYERREFERENCE | |04011000-1234512345-06
 |me.COUNTRYCODE |Country of the address as ISO 3166-1 alpha-2 code (BT-40/BT-55), from the locale Kraft runs under if the address has no country |DE
-|me.IBAN |IBAN of the own bank account (BT-84) |DE02120300000000202051
-|me.LEGALFORM |Additional legal information (BT-33), ie. legal form and register court |GbR
-|me.REGISTRATIONID |Legal registration identifier of the own company (BT-30), ie. the commercial register number |HRB 4324
+|me.IBAN |IBAN of the own bank account (BT-84) |
+|me.LEGALFORM |Additional legal information (BT-33), ie. legal form and register court |
+|me.REGISTRATIONID |Legal registration identifier of the own company (BT-30), ie. the commercial register number |
 |me.SMALLBUSINESS |Set if the own company charges no VAT as a small business (§19 UStG) |
-|me.TAXNUMBER |Tax registration number of the own company (BT-32), the german Steuernummer |143/123/45678
-|me.VATID |VAT identifier of the own company (BT-31), ie. DE123456789 |DE123456789
+|me.TAXNUMBER |Tax registration number of the own company (BT-32), the german Steuernummer |
+|me.VATID |VAT identifier of the own company (BT-31), ie. DE123456789 |
 |customer.BUYERREFERENCE |Buyer reference (BT-10) of the customer, ie. the Leitweg-ID of an authority |04011000-1234512345-06
 
 |===
@@ -195,7 +196,7 @@ Entenhausener Weg 42
 | Name of Variable |Description | Value
 
 |kraft.DB_SCHEME |Database schema version of the running Kraft instance |DB-Scheme 24
-|kraft.HOSTNAME |Host name of the machine running Kraft |rio
+|kraft.HOSTNAME |Host name of the machine running Kraft |localhost.localdomain
 |kraft.SYS_USER |System user name running Kraft |klaas
 |kraft.VERSION |Kraft version string including code name |Kraft 2.1.0 Happy Birthday KDE 💙
 

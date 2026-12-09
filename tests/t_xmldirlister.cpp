@@ -1,6 +1,7 @@
 #include <QTest>
 #include <QTemporaryDir>
 #include <QDomDocument>
+#include <QLockFile>
 
 #include "defaultprovider.h"
 #include "xmldirlister.h"
@@ -224,7 +225,156 @@ private Q_SLOTS:
         QVERIFY(!fresh.map().contains("Gamma"));
     }
 
+    // Two listers load the same item. The first one saves, the second one has a
+    // stale copy and must not overwrite the newer file.
+    void staleSaveConflicts() {
+        Items first;
+        Items second;
+        Item a1 = first.get("Alpha");
+        Item a2 = second.get("Alpha");
+        QCOMPARE(a2.name(), u"Alpha"_s);
+
+        a1.setValue("first-value");
+        QCOMPARE(first.save(a1), Items::SaveResult::SaveOk);
+
+        a2.setValue("second-value");
+        QCOMPARE(second.save(a2), Items::SaveResult::Conflict);
+
+        Items fresh;
+        QCOMPARE(fresh.get("Alpha").value(), u"first-value"_s);
+
+        // the first lister knows the current state and can save again
+        a1.setValue("alpha-value");
+        QCOMPARE(first.save(a1), Items::SaveResult::SaveOk);
+    }
+
+    // a new item must not overwrite a file that someone else created meanwhile
+    void newItemConflicts() {
+        Items first;
+        Items second;
+        QCOMPARE(first.map().size(), second.map().size());
+
+        Item d;
+        d.setName("Delta");
+        d.setValue("first");
+        QCOMPARE(first.save(d), Items::SaveResult::SaveOk);
+
+        d.setValue("second");
+        QCOMPARE(second.save(d), Items::SaveResult::Conflict);
+        QCOMPARE(Items().get("Delta").value(), u"first"_s);
+    }
+
+    // modify() works on the version on disk, not on the stale copy of the lister
+    void modifyReadsFromDisk() {
+        Items stale;
+        QCOMPARE(stale.get("Alpha").value(), u"alpha-value"_s);
+
+        Items other;
+        Item a = other.get("Alpha");
+        a.setValue("v1");
+        QCOMPARE(other.save(a), Items::SaveResult::SaveOk);
+
+        Item result;
+        const auto res = stale.modify("Alpha", [](Item &i) {
+            i.setValue(i.value() + "+v2");
+            return true;
+        }, &result);
+        QCOMPARE(res, Items::SaveResult::SaveOk);
+        QCOMPARE(result.value(), u"v1+v2"_s);
+        QCOMPARE(stale.get("Alpha").value(), u"v1+v2"_s);
+        QCOMPARE(Items().get("Alpha").value(), u"v1+v2"_s);
+
+        // after modify, the lister is up to date and can save
+        a = stale.get("Alpha");
+        a.setValue("alpha-value");
+        QCOMPARE(stale.save(a), Items::SaveResult::SaveOk);
+    }
+
+    // if the function refuses to change the item, nothing is written and the
+    // current version from disk is returned, not the partly changed one
+    void modifyUnchanged() {
+        Items stale;
+        QCOMPARE(stale.get("Alpha").value(), u"alpha-value"_s);
+
+        Items other;
+        Item a = other.get("Alpha");
+        a.setValue("from-other");
+        QCOMPARE(other.save(a), Items::SaveResult::SaveOk);
+
+        Item result;
+        const auto res = stale.modify("Alpha", [](Item &i) {
+            i.setValue("partly-changed");
+            return false;
+        }, &result);
+        QCOMPARE(res, Items::SaveResult::Unchanged);
+        QCOMPARE(result.value(), u"from-other"_s);
+        QCOMPARE(Items().get("Alpha").value(), u"from-other"_s);
+
+        // the lister has picked up the version from disk and can save again
+        QCOMPARE(stale.get("Alpha").value(), u"from-other"_s);
+        a = stale.get("Alpha");
+        a.setValue("alpha-value");
+        QCOMPARE(stale.save(a), Items::SaveResult::SaveOk);
+    }
+
+    // a file locked by somebody else can not be written
+    void lockedFileIsNotWritten() {
+        const QString file = DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::Tests) + "/Alpha.xml";
+        QLockFile other(LocalFileLockBackend::lockFilePath(file));
+        QVERIFY(other.tryLock(0));
+
+        Items items;
+        Item a = items.get("Alpha");
+        a.setValue("locked");
+        QCOMPARE(items.save(a), Items::SaveResult::Locked);
+        other.unlock();
+
+        QCOMPARE(items.save(a), Items::SaveResult::SaveOk);
+        QCOMPARE(Items().get("Alpha").value(), u"locked"_s);
+    }
+
+    // the lock backend can be replaced, ie. by one that locks on a WebDAV server
+    void customLockBackend() {
+        int created{0};
+        QString lockedPath;
+        XmlFileLock::setBackendFactory([&](const QString &filePath) -> std::unique_ptr<FileLockBackend> {
+            created++;
+            lockedPath = filePath;
+            return std::make_unique<RefusingLockBackend>(filePath);
+        });
+
+        Items items;
+        Item a = items.get("Alpha");
+        a.setValue("refused");
+        QCOMPARE(items.save(a), Items::SaveResult::Locked);
+        QCOMPARE(created, 1);
+        QCOMPARE(XmlFileLock::v2RelativePath(lockedPath), u"tests/Alpha.xml"_s);
+
+        // reset to the default backend
+        XmlFileLock::setBackendFactory({});
+        QCOMPARE(items.save(a), Items::SaveResult::SaveOk);
+        QCOMPARE(created, 1);
+        QCOMPARE(Items().get("Alpha").value(), u"refused"_s);
+    }
+
+    void v2RelativePath() {
+        const QString root = DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::Root);
+        QCOMPARE(XmlFileLock::v2RelativePath(root + "/numbercycles/default.xml"), u"numbercycles/default.xml"_s);
+        QVERIFY(XmlFileLock::v2RelativePath("/somewhere/else.xml").isEmpty());
+    }
+
 private:
+    // a lock backend that always reports the file as locked by someone else
+    class RefusingLockBackend : public FileLockBackend {
+    public:
+        using FileLockBackend::FileLockBackend;
+        Result lock(int) override { return Result::LockedByOther; }
+        void unlock() override {}
+        bool isLocked() const override { return false; }
+        QString holder() const override { return u"tester"_s; }
+        QString errorString() const override { return u"refused by test backend"_s; }
+    };
+
     QTemporaryDir _dir;
     QString _baseDir;
     Items _items;

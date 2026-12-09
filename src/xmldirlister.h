@@ -19,12 +19,30 @@
 #define XMLDIRLISTER_H
 
 #include "defaultprovider.h"
+#include "xmlfilelock.h"
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDomDocument>
 #include <QFile>
 #include <QSaveFile>
 
+#include <functional>
 
+
+/**
+ * XmlDirLister - manages a directory of XML files in the v2 data dir, one
+ * file per item, named after the item name.
+ *
+ * The v2 dir might be shared between several users. Thus all writes are done
+ * while holding an XmlFileLock on the file. In addition, the lister remembers
+ * the content of each file as it was loaded. If a file was changed on disk by
+ * somebody else in the meantime, save() refuses to overwrite it and returns
+ * SaveResult::Conflict, so that a stale copy can not overwrite newer data
+ * (for example an outdated number cycle counter).
+ *
+ * For read-modify-write cycles such as increasing a counter, use modify(),
+ * which re-reads the file from disk while holding the lock.
+ */
 template<typename T>
 class XmlDirLister {
 public:
@@ -34,7 +52,9 @@ public:
         NameFail,
         Locked,
         PartialFail,
-        RemoveFail
+        RemoveFail,
+        Conflict,
+        Unchanged   // modify(): the function decided not to change the item, nothing was written
     };
 
     using Map = QMap<QString, T>;
@@ -65,34 +85,77 @@ public:
         return _map;
     }
 
+    // Saves the item to its file. If baseDir is empty, the file in the current
+    // v2 dir is written and the save fails with Conflict if the file was changed
+    // on disk since it was loaded by this lister.
     SaveResult save(const T& t, const QString& baseDir = QString()) {
         if (t.name().isEmpty()) {
             qDebug() << "Can not save without name";
             return SaveResult::NameFail;
         }
+        ensureLoaded();
 
-        const QString xml = t.toXml();
-        QString saveName{t.name()};
-        if (!saveName.endsWith(".xml")) {
-            saveName.append(".xml");
+        const QString fileName = filePath(t.name(), baseDir);
+        XmlFileLock lock(fileName);
+        if (!lock.lock()) {
+            return SaveResult::Locked;
         }
-        const QDir wdir = v2Path(baseDir);
+        if (baseDir.isEmpty() && changedOnDisk(t.name(), fileName)) {
+            qDebug() << "File was changed on disk since it was loaded:" << fileName;
+            return SaveResult::Conflict;
+        }
+        return writeFile(t, fileName);
+    }
 
-        bool re = false;
-        QSaveFile file(wdir.absoluteFilePath(saveName));
-        if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            re = file.write(xml.toUtf8());
-            if (re) {
-                re = file.commit();
+    // Read-modify-write of one item: Locks the file, reads the current version
+    // from disk, calls func on it and writes the result back. The written item
+    // is returned in result.
+    // If func returns false, nothing is written and Unchanged is returned. In that
+    // case, result contains the current version as read from disk, without the
+    // changes func might have done before returning false.
+    // If no file exists yet, func is called on the item known to this lister.
+    SaveResult modify(const QString& key, const std::function<bool(T&)>& func, T* result = nullptr) {
+        if (key.isEmpty()) {
+            return SaveResult::NameFail;
+        }
+        ensureLoaded();
+
+        const QString fileName = filePath(key);
+        XmlFileLock lock(fileName);
+        if (!lock.lock()) {
+            return SaveResult::Locked;
+        }
+
+        T t;
+        QByteArray content;
+        if (QFileInfo::exists(fileName)) {
+            if (!readFile(fileName, t, content)) {
+                return SaveResult::OpenFail;
             }
+        } else {
+            t = _map.value(key);
+        }
+        if (t.isEmpty()) {
+            return SaveResult::NameFail;
         }
 
-        if (re) {
-            ensureLoaded();
-            _map.insert(t.name(), t);
-            return SaveResult::SaveOk;
+        const T current = t;
+        if (!func(t)) {
+            if (!content.isEmpty()) {
+                // what was read from disk is the most recent version, remember it
+                _map.insert(key, current);
+                _hashes.insert(key, hash(content));
+            }
+            if (result) {
+                *result = current;
+            }
+            return SaveResult::Unchanged;
         }
-        return SaveResult::OpenFail;
+        const SaveResult res = writeFile(t, fileName);
+        if (res == SaveResult::SaveOk && result) {
+            *result = t;
+        }
+        return res;
     }
 
     SaveResult saveAll(Map newMap, const QString& baseDir = QString()) {
@@ -102,14 +165,20 @@ public:
         // Delete files for items no longer present in the new map
         for (auto it = _map.cbegin(); it != _map.cend(); ++it) {
             if (!newMap.contains(it.key())) {
-                QString fname = it.key();
-                if (!fname.endsWith(".xml")) {
-                    fname.append(".xml");
+                const QString fname = filePath(it.key(), baseDir);
+                SaveResult rres{SaveResult::SaveOk};
+                XmlFileLock lock(fname);
+                if (!lock.lock()) {
+                    rres = SaveResult::Locked;
+                } else if (baseDir.isEmpty() && changedOnDisk(it.key(), fname)) {
+                    rres = SaveResult::Conflict;
+                } else if (!QFile::remove(fname)) {
+                    rres = SaveResult::RemoveFail;
+                } else {
+                    _hashes.remove(it.key());
                 }
-                if (!QFile::remove(v2Path(baseDir).absoluteFilePath(fname))) {
-                    if (res == SaveResult::SaveOk) {
-                        res = SaveResult::RemoveFail;
-                    }
+                if (res == SaveResult::SaveOk) {
+                    res = rres;
                 }
             }
         }
@@ -132,6 +201,92 @@ protected:
     static DefaultProvider::KraftV2Dir v2SubDir(); // must be specialized per T
 
 private:
+    static QString filePath(const QString& name, const QString& baseDir = QString()) {
+        QString saveName{name};
+        if (!saveName.endsWith(".xml")) {
+            saveName.append(".xml");
+        }
+        return v2Path(baseDir).absoluteFilePath(saveName);
+    }
+
+    static QByteArray hash(const QByteArray& content) {
+        return QCryptographicHash::hash(content, QCryptographicHash::Sha1);
+    }
+
+    // true if the file content differs from what this lister has seen last.
+    // Must be called while holding the lock of the file.
+    //
+    // This compares a hash of the content on purpose, not the file mtime:
+    //  - some file systems (SMB, FAT) have an mtime resolution of 1-2 seconds, so
+    //    two quick writes, ie. counter increments, can leave the same mtime.
+    //  - NFS clients cache file attributes, a stat might return an outdated mtime,
+    //    while reading the content after open is consistent (close-to-open).
+    //  - sync clients set the mtime of the originating machine, with skewed clocks
+    //    different versions can end up with the same mtime.
+    // A missed change here means writing back stale data, ie. an outdated number
+    // cycle counter, which results in duplicate document numbers. The files are
+    // few and small and are read completely for parsing anyway, so the hash is cheap.
+    bool changedOnDisk(const QString& key, const QString& fileName) const {
+        QFile file(fileName);
+        if (!file.exists()) {
+            // the file was removed by someone else, or the item is new
+            return false;
+        }
+        if (!file.open(QIODevice::ReadOnly)) {
+            return true;
+        }
+        const auto it = _hashes.constFind(key);
+        if (it == _hashes.constEnd()) {
+            // a new item, but somebody else has created the file in the meantime
+            return true;
+        }
+        return hash(file.readAll()) != it.value();
+    }
+
+    // writes the file, the caller must hold the lock
+    SaveResult writeFile(const T& t, const QString& fileName) {
+        const QByteArray content = t.toXml().toUtf8();
+        bool re = false;
+        QSaveFile file(fileName);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            re = file.write(content) == content.size();
+            if (re) {
+                re = file.commit();
+            }
+        }
+
+        if (re) {
+            if (QFileInfo(fileName).absolutePath() == v2Path().absolutePath()) {
+                _map.insert(t.name(), t);
+                _hashes.insert(t.name(), hash(content));
+            }
+            return SaveResult::SaveOk;
+        }
+        return SaveResult::OpenFail;
+    }
+
+    static bool readFile(const QString& fileName, T& obj, QByteArray& content) {
+        QFile file(fileName);
+        if (!file.open(QIODevice::ReadOnly)) {
+            qDebug() << "Unable to open xml file:" << fileName;
+            return false;
+        }
+        content = file.readAll();
+        file.close();
+        QDomDocument domDoc;
+        const QDomDocument::ParseResult pr = domDoc.setContent(content);
+        if (!pr) {
+            qDebug() << "Unable to set file content as xml:" << pr.errorMessage << "at line" << pr.errorLine;
+            return false;
+        }
+        obj.parseXml(domDoc);
+        if (obj.isEmpty()) {
+            qDebug() << "Can not parse XML file" << fileName;
+            return false;
+        }
+        return true;
+    }
+
     static QDir v2Path(const QString& baseDir = QString()) {
         QString v2Dir{baseDir};
         if (baseDir.isEmpty()) {
@@ -149,43 +304,30 @@ private:
         return wdir;
     }
 
-    static Map load() {
+    void load() const {
         const QDir wdir = v2Path();
         const QStringList entries = wdir.entryList({"*.xml"});
-        Map map;
+        _map.clear();
+        _hashes.clear();
         for (const QString& xmlFileName : entries) {
-            QFile file(wdir.absoluteFilePath(xmlFileName));
-            if (!file.open(QIODevice::ReadOnly)) {
-                qDebug() << "Unable to open xml document file:" << xmlFileName;
-                continue;
-            }
-            QDomDocument domDoc;
-            const QByteArray arr = file.readAll();
-            const QDomDocument::ParseResult pr = domDoc.setContent(arr);
-            file.close();
-            if (!pr) {
-                qDebug() << "Unable to set file content as xml:" << pr.errorMessage << "at line" << pr.errorLine;
-                continue;
-            }
             T obj;
-            obj.parseXml(domDoc);
-            if (obj.isEmpty()) {
-                qDebug() << "Can not parse XML file for numbercycle" << file.fileName();
-                continue;
+            QByteArray content;
+            if (readFile(wdir.absoluteFilePath(xmlFileName), obj, content)) {
+                _map.insert(obj.name(), obj);
+                _hashes.insert(obj.name(), hash(content));
             }
-            map.insert(obj.name(), obj);
         }
-        return map;
     }
 
     void ensureLoaded() const {
         if (!_loaded) {
-            _map = load();
+            load();
             _loaded = true;
         }
     }
 
     mutable Map  _map;
+    mutable QMap<QString, QByteArray> _hashes; // content hash of the files as seen by this lister
     mutable bool _loaded{false};
 };
 
