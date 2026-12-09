@@ -74,6 +74,9 @@ Q_SIGNALS:
 private:
   DocType currentDocType();
 
+  // the lister the doc types were loaded with. It is also used for saving, so that
+  // changes done by other users in the meantime are detected.
+  DocTypes mDocTypes;
   XmlDirLister<DocType>::Map _dts;
 
   QStringList mRemovedTypes;

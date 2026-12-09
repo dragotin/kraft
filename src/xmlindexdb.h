@@ -54,13 +54,14 @@ class DocTypes;
  *     state         TEXT              - KraftDocState string
  *     whiteboard    TEXT
  *     fileMtime     INTEGER           - modification time of the xml file in msecs since epoch (UTC)
+ *     fileSize      INTEGER           - size of the xml file in bytes
  *
  *   indexes on ident and docDate.
  *
  *   meta (key TEXT PRIMARY KEY, value TEXT) - holds the schema version.
  *
  * When the index is opened, it is synced with the XML files: new and changed
- * files (by modification time) are read, entries of removed files are dropped.
+ * files (by modification time and size) are read, entries of removed files are dropped.
  * Thus an empty index gets fully populated.
  */
 class XmlIndexDb
@@ -90,8 +91,9 @@ public:
     // all digests in the index, sorted by document date, newest first
     QList<DocDigest> allDigests();
 
-    // re-scans the xml files to pick up changes made by others, ie. through syncing
-    void refresh();
+    // re-scans the xml files to pick up changes made by others, ie. through syncing.
+    // Returns true if the index was changed.
+    bool refresh();
 
     // the file name of the index database for the current v2 dir
     static QString indexDbFile();
@@ -106,10 +108,21 @@ private:
     bool openDb(const QString &dbFile);
     bool createSchema();
     QString subPathBy(const QString &column, const QString &value);
-    bool writeEntry(KraftDoc *doc, const QString &subPath, qint64 mtime);
+    // modification time and size of an xml file, to detect changed files without reading them
+    struct FileStamp {
+        qint64 mtime{0};
+        qint64 size{-1};
+        bool operator==(const FileStamp &other) const
+        {
+            return mtime == other.mtime && size == other.size;
+        }
+    };
+    static FileStamp fileStamp(const QFileInfo &fi);
+
+    bool writeEntry(KraftDoc *doc, const QString &subPath, const FileStamp &stamp);
     DocDigest toDocDigest(const QSqlQuery &q, const DocTypes &docTypes);
 
-    void updateIndexFromXml();
+    int updateIndexFromXml();
     void buildDateMap();
     void initIndex();
 

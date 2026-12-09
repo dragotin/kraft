@@ -333,6 +333,41 @@ private Q_SLOTS:
         QCOMPARE(Items().get("Alpha").value(), u"locked"_s);
     }
 
+    // A dialog loads the items, another user changes and creates items, then the
+    // dialog saves with the same lister: the changed item is reported as conflict
+    // and not overwritten, the newly created item is not deleted.
+    void saveAllKeepsChangesOfOthers() {
+        Items dialog;
+        XmlDirLister<Item>::Map m = dialog.map();
+        QVERIFY(m.contains("Alpha"));
+        QVERIFY(!m.contains("Epsilon"));
+
+        Items other;
+        Item a = other.get("Alpha");
+        a.setValue("from-other");
+        QCOMPARE(other.save(a), Items::SaveResult::SaveOk);
+        Item e;
+        e.setName("Epsilon");
+        e.setValue("created-by-other");
+        QCOMPARE(other.save(e), Items::SaveResult::SaveOk);
+
+        // the dialog changes Alpha based on its outdated copy
+        m["Alpha"].setValue("from-dialog");
+        QCOMPARE(dialog.saveAll(m), Items::SaveResult::Conflict);
+
+        Items fresh;
+        QCOMPARE(fresh.get("Alpha").value(), u"from-other"_s);
+        QCOMPARE(fresh.get("Epsilon").value(), u"created-by-other"_s);
+
+        // cleanup for the following tests
+        a = fresh.get("Alpha");
+        a.setValue("alpha-value");
+        QCOMPARE(fresh.save(a), Items::SaveResult::SaveOk);
+        XmlDirLister<Item>::Map fm = fresh.map();
+        fm.remove("Epsilon");
+        QCOMPARE(fresh.saveAll(fm), Items::SaveResult::SaveOk);
+    }
+
     // the lock backend can be replaced, ie. by one that locks on a WebDAV server
     void customLockBackend() {
         int created{0};

@@ -33,17 +33,13 @@
 #include "doctype.h"
 
 const QString XmlIndexDb::ConnectionName = QStringLiteral("kraftXmlIndex");
-const int XmlIndexDb::SchemaVersion = 2;
+const int XmlIndexDb::SchemaVersion = 3;
 
 QMultiMap<QDate, QString> XmlIndexDb::_dateMap = QMultiMap<QDate, QString>();
 
 namespace {
 const QString DocColumns = QStringLiteral("uuid, ident, docType, docDate, subPath, lastModified, clientUid, clientAddress, prjtLabel, state, whiteboard");
 
-qint64 fileMtime(const QFileInfo &fi)
-{
-    return fi.lastModified().toMSecsSinceEpoch();
-}
 
 bool execOrWarn(QSqlQuery &q, const QString &sql = QString())
 {
@@ -104,13 +100,16 @@ void XmlIndexDb::initIndex()
     buildDateMap();
 }
 
-void XmlIndexDb::refresh()
+bool XmlIndexDb::refresh()
 {
     if (!db().isOpen()) {
-        return;
+        return false;
     }
-    updateIndexFromXml();
+    if (updateIndexFromXml() == 0) {
+        return false;
+    }
     buildDateMap();
+    return true;
 }
 
 bool XmlIndexDb::openDb(const QString &dbFile)
@@ -162,7 +161,8 @@ bool XmlIndexDb::createSchema()
                                             "prjtLabel     TEXT,"
                                             "state         TEXT,"
                                             "whiteboard    TEXT,"
-                                            "fileMtime     INTEGER)"));
+                                            "fileMtime     INTEGER,"
+                                            "fileSize      INTEGER)"));
     ok = ok && execOrWarn(q, QStringLiteral("CREATE INDEX IF NOT EXISTS docindex_ident ON docindex(ident)"));
     ok = ok && execOrWarn(q, QStringLiteral("CREATE INDEX IF NOT EXISTS docindex_date ON docindex(docDate)"));
 
@@ -377,7 +377,22 @@ QString XmlIndexDb::subPathForDoc(KraftDoc *doc)
     return QString("%1/%2/%3").arg(d.year(), 4, 10, QLatin1Char('0')).arg(d.month(), 2, 10, QLatin1Char('0')).arg(doc->uuid());
 }
 
-bool XmlIndexDb::writeEntry(KraftDoc *doc, const QString &subPath, qint64 mtime)
+// The modification time alone is not reliable to detect a changed file: Some file
+// systems (SMB, FAT) have a resolution of 1-2 seconds, NFS caches attributes and sync
+// clients set the mtime of the originating machine. The size is compared as well, which
+// catches most changes with an unchanged mtime. As the index is only a cache, that is
+// considered good enough, compared to reading all files on every refresh.
+XmlIndexDb::FileStamp XmlIndexDb::fileStamp(const QFileInfo &fi)
+{
+    FileStamp stamp;
+    if (fi.exists()) {
+        stamp.mtime = fi.lastModified().toMSecsSinceEpoch();
+        stamp.size = fi.size();
+    }
+    return stamp;
+}
+
+bool XmlIndexDb::writeEntry(KraftDoc *doc, const QString &subPath, const FileStamp &stamp)
 {
     if (doc == nullptr) {
         return false;
@@ -385,8 +400,8 @@ bool XmlIndexDb::writeEntry(KraftDoc *doc, const QString &subPath, qint64 mtime)
 
     QSqlQuery q(db());
     q.prepare(QStringLiteral("INSERT OR REPLACE INTO docindex (%1) VALUES "
-                             "(:uuid, :ident, :docType, :docDate, :subPath, :lastModified, :clientUid, :clientAddress, :prjtLabel, :state, :whiteboard, :fileMtime)")
-                  .arg(DocColumns + QStringLiteral(", fileMtime")));
+                             "(:uuid, :ident, :docType, :docDate, :subPath, :lastModified, :clientUid, :clientAddress, :prjtLabel, :state, :whiteboard, :fileMtime, :fileSize)")
+                  .arg(DocColumns + QStringLiteral(", fileMtime, fileSize")));
 
     q.bindValue(":uuid", doc->uuid());
     q.bindValue(":ident", doc->ident());
@@ -399,7 +414,8 @@ bool XmlIndexDb::writeEntry(KraftDoc *doc, const QString &subPath, qint64 mtime)
     q.bindValue(":prjtLabel", doc->projectLabel());
     q.bindValue(":state", doc->state().stateString());
     q.bindValue(":whiteboard", doc->whiteboard());
-    q.bindValue(":fileMtime", mtime);
+    q.bindValue(":fileMtime", stamp.mtime);
+    q.bindValue(":fileSize", stamp.size);
 
     return execOrWarn(q);
 }
@@ -414,8 +430,8 @@ void XmlIndexDb::addEntry(KraftDoc *doc)
     Q_ASSERT(!doc->uuid().isEmpty());
 
     const QString entry = subPathForDoc(doc);
-    const qint64 mtime = fileMtime(fullPathWithExtension(entry, ".xml"));
-    if (writeEntry(doc, entry, mtime) && doc->date().isValid()) {
+    const FileStamp stamp = fileStamp(fullPathWithExtension(entry, ".xml"));
+    if (writeEntry(doc, entry, stamp) && doc->date().isValid()) {
         _dateMap.insert(doc->date(), entry);
     }
 }
@@ -437,8 +453,8 @@ void XmlIndexDb::updateEntry(KraftDoc *doc)
         oldDate = QDate::fromString(q.value(1).toString(), Qt::ISODate);
     }
 
-    const qint64 mtime = fileMtime(fullPathWithExtension(entry, ".xml"));
-    if (writeEntry(doc, entry, mtime)) {
+    const FileStamp stamp = fileStamp(fullPathWithExtension(entry, ".xml"));
+    if (writeEntry(doc, entry, stamp)) {
         // the date might have changed. Only look at the entries of the old date
         // instead of iterating the whole map, which is slow for bulk updates.
         if (!oldEntry.isEmpty() && oldDate.isValid()) {
@@ -458,29 +474,33 @@ void XmlIndexDb::updateEntry(KraftDoc *doc)
 }
 
 // Scans all xml documents and syncs the index database with them:
-// Files that are new or have a different modification time than recorded in
+// Files that are new or have a different modification time or size than recorded in
 // the index are (re-)read, entries without file are removed. On an empty
 // index, that builds the whole index.
-void XmlIndexDb::updateIndexFromXml()
+// Returns the number of changed index entries.
+int XmlIndexDb::updateIndexFromXml()
 {
     const QString dir{DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::XmlDocs)};
 
     QFileInfo fi(dir);
     if (!(fi.exists() && fi.isDir())) {
         qDebug() << "Base path is not valid:" << dir;
-        return;
+        return 0;
     }
 
     QSqlDatabase database = db();
 
-    // what the index knows: uuid -> (subPath, file mtime)
-    QHash<QString, QPair<QString, qint64>> known;
+    // what the index knows: uuid -> (subPath, file stamp)
+    QHash<QString, QPair<QString, FileStamp>> known;
     {
         QSqlQuery q(database);
         q.setForwardOnly(true);
-        if (execOrWarn(q, QStringLiteral("SELECT uuid, subPath, fileMtime FROM docindex"))) {
+        if (execOrWarn(q, QStringLiteral("SELECT uuid, subPath, fileMtime, fileSize FROM docindex"))) {
             while (q.next()) {
-                known.insert(q.value(0).toString(), {q.value(1).toString(), q.value(2).toLongLong()});
+                FileStamp stamp;
+                stamp.mtime = q.value(2).toLongLong();
+                stamp.size = q.value(3).isNull() ? -1 : q.value(3).toLongLong();
+                known.insert(q.value(0).toString(), {q.value(1).toString(), stamp});
             }
         }
     }
@@ -508,11 +528,11 @@ void XmlIndexDb::updateIndexFromXml()
                     continue;
                 }
                 const QString subPath = QString("%1/%2/%3").arg(yearFi.fileName(), mFi.fileName(), uuid);
-                const qint64 mtime = fileMtime(docFi);
+                const FileStamp stamp = fileStamp(docFi);
                 seen.insert(uuid);
 
                 const auto it = known.constFind(uuid);
-                if (it != known.constEnd() && it->first == subPath && it->second == mtime) {
+                if (it != known.constEnd() && it->first == subPath && it->second == stamp) {
                     continue; // unchanged
                 }
 
@@ -524,7 +544,7 @@ void XmlIndexDb::updateIndexFromXml()
                         continue;
                     }
                     // use the real location of the file as sub path
-                    if (writeEntry(&doc, subPath, mtime)) {
+                    if (writeEntry(&doc, subPath, stamp)) {
                         cntUpdated++;
                     }
                 } else {
@@ -548,4 +568,5 @@ void XmlIndexDb::updateIndexFromXml()
 
     database.commit();
     qDebug() << "Index update: Read" << cntUpdated << "xml files, removed" << cntRemoved << "entries, total" << seen.size();
+    return cntUpdated + cntRemoved;
 }

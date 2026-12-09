@@ -622,6 +622,7 @@ bool DocumentSaverXML::saveDocument(KraftDoc *doc)
 
     _lastSaveFile = xmlFile;
 
+    // Verify the xml file against the XML schema
     const QUrl schemaFile = QUrl::fromLocalFile(DefaultProvider::self()->locateFile("xml/kraftdoc.xsd"));
     result = verifyXmlFile(schemaFile, xmlFile);
 
