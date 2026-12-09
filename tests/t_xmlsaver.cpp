@@ -1,4 +1,5 @@
 #include <QTest>
+#include <QStandardPaths>
 
 #include <QTemporaryDir>
 #include <QFile>
@@ -47,6 +48,9 @@ private Q_SLOTS:
     // storage tree of kraft.
     void initTestCase()
     {
+        // the document index database goes to the local data dir, keep it out of the users real one
+        QStandardPaths::setTestModeEnabled(true);
+
         Q_ASSERT(_dir.isValid());
         qputenv("KRAFT_DATA_DIR", _dir.path().toUtf8());
 

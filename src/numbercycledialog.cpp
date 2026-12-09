@@ -267,7 +267,14 @@ void NumberCycleDialog::accept()
     NumberCycles ncs;
     auto res = ncs.saveAll(mNumberCycles);
 
-    if (res != NumberCycles::SaveResult::SaveOk) {
+    if (res == NumberCycles::SaveResult::Conflict) {
+        QMessageBox::warning(this, i18n("Number Cycles"),
+                             i18n("The number cycles were changed by another user while this dialog was open. "
+                                  "Not all changes could be saved. Please open the dialog again and check the values."));
+    } else if (res == NumberCycles::SaveResult::Locked) {
+        QMessageBox::warning(this, i18n("Number Cycles"),
+                             i18n("The number cycles are currently in use by another user. Not all changes could be saved."));
+    } else if (res != NumberCycles::SaveResult::SaveOk) {
         qDebug() << "Saving numbercycles failed!";
     }
     QDialog::accept();

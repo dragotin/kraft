@@ -89,6 +89,10 @@ public:
     // utility - returns the name of the subdir for a given enum type
     QString kraftV2Subdir(KraftV2Dir dir);
 
+    // returns the name of the current v2 dir below the base dir, as stored
+    // in Global/currentDir of the Kraft2.ini file in the base dir, ie. "51387"
+    QString currentV2DirUniqueSnippet();
+
     // returns the path to the directory where vcd files are stored as file based addressbook
     // if Akonadi is not enabled
     QString kraftV2AddressDir();

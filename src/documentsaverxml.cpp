@@ -27,6 +27,7 @@
 #include "models/docbasemodel.h"
 
 #include "documentsaverxml.h"
+#include "xmlfilelock.h"
 #include "docposition.h"
 #include "docdigest.h"
 #include "kraftdoc.h"
@@ -596,14 +597,21 @@ bool DocumentSaverXML::saveDocument(KraftDoc *doc)
 
     qDebug () << "Storing XML to " << xmlFile;
 
+    // the v2 dir might be shared with other users, lock the file while writing
     bool re{false};
-    QSaveFile file( xmlFile );
-    if (file.open( QIODevice::WriteOnly | QIODevice::Text) ) {
-        re = file.write(xml.toUtf8());
+    XmlFileLock lock(xmlFile);
+    if (lock.lock()) {
+        QSaveFile file( xmlFile );
+        if (file.open( QIODevice::WriteOnly | QIODevice::Text) ) {
+            re = file.write(xml.toUtf8());
 
-        if (re) {
-            re = file.commit();
+            if (re) {
+                re = file.commit();
+            }
         }
+        lock.unlock();
+    } else {
+        qWarning() << "Document file is locked by" << lock.holder();
     }
     if (!re) {
         qDebug () << "Saving failed";

@@ -21,7 +21,6 @@
 #include <QDir>
 #include <QString>
 #include <QDateTime>
-#include <QThread>
 #include <QSaveFile>
 
 #include "numbercycle.h"
@@ -269,10 +268,11 @@ QString NumberCycles::generateIdent(const QString& name, const QString& docType,
                                     const QDate& date, const QString& addressUid)
 {
     int dayCnt{1};
-    NumberCycle nc;
-    nc = get(name);
-
     int newCounter = increaseLocalCounter(name);
+
+    // get the number cycle only after the counter was increased, because that
+    // re-reads it from disk and thus also picks up a template changed by others
+    const NumberCycle nc = get(name);
 
     if (newCounter > -1) {
         return generateDocumentIdent(nc.getTemplate(), docType,
@@ -282,50 +282,20 @@ QString NumberCycles::generateIdent(const QString& name, const QString& docType,
     return QString();
 }
 
+// Increases the counter of the number cycle file. The file is locked and re-read
+// from disk to get the latest counter, as it might have been changed by other users
+// of the same v2 dir.
 int NumberCycles::increaseLocalCounter(const QString& ncName)
 {
     NumberCycle nc;
-    NumberCycles ncs;
+    const SaveResult res = modify(ncName, [](NumberCycle &n) {
+        n.setCounter(n.counter() + 1);
+        return true;
+    }, &nc);
 
-    const int MaxAttempt{10};
-    int attempt{0};
-    int newCnt{-1};
-
-    while( attempt < MaxAttempt) {
-        if (tryLock()) {
-            nc = ncs.get(ncName);
-
-            int cnt = nc.counter();
-            nc.setCounter(cnt+1);
-
-            SaveResult res = ncs.save(nc);
-            if (res == SaveResult::SaveOk) {
-                newCnt = cnt+1;
-            } else {
-                qDebug() << "Could not save nc file in increaseCounter";
-            }
-            unlock();
-            return newCnt;
-        }
-        attempt++;
-        QThread::msleep(2*attempt); // Sleep a short time before trying again. Lock should be gone after that.
+    if (res != SaveResult::SaveOk) {
+        qWarning() << "Could not increase the counter of numbercycle" << ncName << "result" << static_cast<int>(res);
+        return -1;
     }
-    if (attempt == MaxAttempt) {
-        qDebug() << "Could not lock the numbercycle file";
-    }
-    return -1;
-}
-
-// this lock code does not do anything at all because the local file
-// is exclusive anyway.
-bool NumberCycles::tryLock()
-{
-    bool re{true};
-    qDebug() << "Try to lock numbercycles:" << re;
-    return re;
-}
-
-void NumberCycles::unlock()
-{
-    qDebug() << "UNLock numbercycles";
+    return nc.counter();
 }

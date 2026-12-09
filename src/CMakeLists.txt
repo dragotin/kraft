@@ -11,6 +11,8 @@ set(kraft_SRCS
     einheit.cpp
     doctype.cpp
     numbercycle.cpp
+    xmlfilelock.cpp
+    filelockbackend.cpp
     katalogman.cpp
     stdsatzman.cpp
     katalog.cpp
