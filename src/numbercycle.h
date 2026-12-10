@@ -87,9 +87,14 @@ public:
 
     QString generateIdent(const QString& name, const QString &docType, const QDate &date, const QString &addressUid);
 
+    // the result of increasing the counter in the last call of generateIdent()
+    SaveResult lastResult() const { return _lastResult; }
+
 private:
 
     int increaseLocalCounter(const QString& nc);
+
+    SaveResult _lastResult{SaveResult::SaveOk};
 };
 
 

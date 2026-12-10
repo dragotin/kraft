@@ -37,6 +37,8 @@
 #define TAG( THE_TAG )  QStringLiteral( THE_TAG )
 #define DICT( THE_DICT )  QStringLiteral( THE_DICT )
 
+using namespace Qt::StringLiterals;
+
 // ==================================================================================
 namespace {
 
@@ -49,12 +51,14 @@ QString generateEPCQRCodeFile(KraftDoc *doc)
     // so an account holder like "Müller & Sohn" must not arrive HTML escaped.
     const auto ownContact = MyIdentity::ownContact();
     const auto own = ownContact->businessData();
-    const QString bacName = own.value(QStringLiteral("ACCOUNTNAME"));
-    const QString bacIBAN = own.value(QStringLiteral("IBAN"));
-    const QString bacBIC  = own.value(QStringLiteral("BIC"));
+    const QString bacName = own.value(u"ACCOUNTNAME"_s);
+    const QString bacIBAN = own.value(u"IBAN"_s);
+    const QString bacBIC  = own.value(u"BIC"_s);
     EPCQRCode qrCode;
     const QString reason = i18nc("Credit Transfer reason string, 1=DocType, 2=DocIdent, 3=Date, ie. Invoice 2022-183 dated 2022-03-22",
-                                 "%1 %2 dated %3",doc->docTypeStr(), doc->ident(), doc->dateStr());
+                                 "%1 %2 dated %3", doc->docTypeStr(),
+                                 doc->ident().isEmpty() ? u"draft"_s : doc->ident(),
+                                 doc->dateStr());
     const QString svgText = qrCode.asSvg(doc->bruttoSum(), bacName, bacBIC, bacIBAN, reason);
 
     // -- save the EPC QR Code to a temp file

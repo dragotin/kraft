@@ -171,6 +171,34 @@ private Q_SLOTS:
         QVERIFY(_indx->xmlPathByUuid("aaaaaaaa-1111-2222-3333-444444444444").filePath().isEmpty());
     }
 
+    // if a document exists in two month folders, the newest file is used and the
+    // index does not flip between them on every refresh
+    void duplicateUuidUsesNewestFile()
+    {
+        const QString uuid{"18dd2db9-4b14-5cbc-aee5-8ad02ad0063d"};
+        const QString current = _indx->xmlPathByUuid(uuid).filePath();
+        QVERIFY(!current.isEmpty());
+
+        // an outdated copy in another folder, older than the current file
+        const QString xmlDir{_baseDir + "/xmldoc/2026"};
+        QVERIFY(QDir().mkpath(xmlDir + "/02"));
+        const QString old = xmlDir + "/02/" + uuid + ".xml";
+        QVERIFY(QFile::copy(current, old));
+        {
+            QFile f(old);
+            QVERIFY(f.open(QIODevice::ReadWrite));
+            QVERIFY(f.setFileTime(QFileInfo(current).lastModified().addSecs(-3600), QFileDevice::FileModificationTime));
+        }
+
+        _indx->refresh();
+        QCOMPARE(_indx->xmlPathByUuid(uuid).filePath(), current);
+        QVERIFY(!_indx->refresh());
+        QVERIFY(!_indx->refresh());
+        QCOMPARE(_indx->xmlPathByUuid(uuid).filePath(), current);
+
+        QVERIFY(QFile::remove(old));
+    }
+
     // a file changed with the same mtime, ie. within the mtime resolution of SMB,
     // is detected through its changed size
     void refreshDetectsSizeChangeWithSameMtime()

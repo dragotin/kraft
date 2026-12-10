@@ -208,6 +208,7 @@ public:
     QString address() const { return mAddress; }
     void setAddress( const QString& adr ) { mAddress = adr; }
 
+    // returns either empty or a valid ident. Make sure to translate empty as "draft"
     QString ident() const;
     void setIdent( const QString& str ) { mIdent = str; }
 
