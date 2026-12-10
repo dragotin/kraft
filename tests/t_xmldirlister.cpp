@@ -368,6 +368,44 @@ private Q_SLOTS:
         QCOMPARE(fresh.saveAll(fm), Items::SaveResult::SaveOk);
     }
 
+    // after a conflict, the lister keeps the version it loaded for the refused item,
+    // not the unsaved one. A deleted item whose removal was refused stays known.
+    void saveAllConflictKeepsLoadedVersion() {
+        Items dialog;
+        XmlDirLister<Item>::Map m = dialog.map();
+        QVERIFY(m.contains("Alpha"));
+        QVERIFY(m.contains("Beta"));
+
+        Items other;
+        Item a = other.get("Alpha");
+        a.setValue("alpha-other");
+        QCOMPARE(other.save(a), Items::SaveResult::SaveOk);
+        Item b = other.get("Beta");
+        b.setValue("beta-other");
+        QCOMPARE(other.save(b), Items::SaveResult::SaveOk);
+
+        m["Alpha"].setValue("alpha-dialog");
+        m.remove("Beta");
+        QCOMPARE(dialog.saveAll(m), Items::SaveResult::Conflict);
+
+        QCOMPARE(dialog.get("Alpha").value(), u"alpha-value"_s);
+        QVERIFY(dialog.map().contains("Beta"));
+        // a second attempt is still refused
+        QCOMPARE(dialog.saveAll(m), Items::SaveResult::Conflict);
+
+        Items fresh;
+        QCOMPARE(fresh.get("Alpha").value(), u"alpha-other"_s);
+        QCOMPARE(fresh.get("Beta").value(), u"beta-other"_s);
+
+        // cleanup
+        a = fresh.get("Alpha");
+        a.setValue("alpha-value");
+        QCOMPARE(fresh.save(a), Items::SaveResult::SaveOk);
+        b = fresh.get("Beta");
+        b.setValue("beta-value");
+        QCOMPARE(fresh.save(b), Items::SaveResult::SaveOk);
+    }
+
     // the lock backend can be replaced, ie. by one that locks on a WebDAV server
     void customLockBackend() {
         int created{0};

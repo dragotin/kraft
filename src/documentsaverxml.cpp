@@ -569,6 +569,10 @@ bool DocumentSaverXML::saveDocument(KraftDoc *doc)
         doc->setLastModified(QDateTime::currentDateTime());
     }
 
+    // remember what is changed below, to restore it if saving fails
+    const KraftDocState::State saveState = doc->state().state();
+    const QString saveIdent = doc->ident();
+
     bool newState{false};
     if (doc->state().isNew()) {
         qDebug() << "Saving a new document!";
@@ -597,7 +601,9 @@ bool DocumentSaverXML::saveDocument(KraftDoc *doc)
 
     qDebug () << "Storing XML to " << xmlFile;
 
-    // the v2 dir might be shared with other users, lock the file while writing
+    // The v2 dir might be shared with other users, lock the file while writing.
+    // The lock is held until the index is updated, so that the index gets the
+    // file stamp of this version and not of a version written by somebody else.
     bool re{false};
     XmlFileLock lock(xmlFile);
     if (lock.lock()) {
@@ -609,24 +615,21 @@ bool DocumentSaverXML::saveDocument(KraftDoc *doc)
                 re = file.commit();
             }
         }
-        lock.unlock();
     } else {
         qWarning() << "Document file is locked by" << lock.holder();
     }
     if (!re) {
         qDebug () << "Saving failed";
         doc->setLastModified(saveLastModified);
+        doc->state().setState(saveState);
+        doc->setIdent(saveIdent);
         return false;
     }
 
-
     _lastSaveFile = xmlFile;
 
-    // Verify the xml file against the XML schema
-    const QUrl schemaFile = QUrl::fromLocalFile(DefaultProvider::self()->locateFile("xml/kraftdoc.xsd"));
-    result = verifyXmlFile(schemaFile, xmlFile);
-
     if (newState) {
+        doc->state().setState(KraftDocState::State::New);
         indx.addEntry(doc);
     } else {
         indx.updateEntry(doc);
@@ -637,11 +640,12 @@ bool DocumentSaverXML::saveDocument(KraftDoc *doc)
         }
     }
 
+    lock.unlock();
     // qDebug () << "Saved document no " << doc->docID().toString() << endl;
-    if (newState) {
-        // restore the new state in the doc for subsequent funcs - no idea which ones...
-        doc->state().setState(KraftDocState::State::New);
-    }
+
+    // Verify the xml file against the XML schema
+    const QUrl schemaFile = QUrl::fromLocalFile(DefaultProvider::self()->locateFile("xml/kraftdoc.xsd"));
+    result = verifyXmlFile(schemaFile, xmlFile);
 
     return result;
 }

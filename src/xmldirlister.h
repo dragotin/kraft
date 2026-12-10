@@ -172,6 +172,11 @@ public:
         ensureLoaded();
         SaveResult res{SaveResult::SaveOk};
 
+        // What this lister knows after saving: The new map, except for the items
+        // that could not be saved or deleted. For those, the previously loaded
+        // version is kept, so that the lister still matches the disk state.
+        Map result = newMap;
+
         // Delete files for items no longer present in the new map
         for (auto it = _map.cbegin(); it != _map.cend(); ++it) {
             if (!newMap.contains(it.key())) {
@@ -182,13 +187,16 @@ public:
                     rres = SaveResult::Locked;
                 } else if (baseDir.isEmpty() && changedOnDisk(it.key(), fname)) {
                     rres = SaveResult::Conflict;
-                } else if (!QFile::remove(fname)) {
+                } else if (QFile::exists(fname) && !QFile::remove(fname)) {
                     rres = SaveResult::RemoveFail;
                 } else {
                     _hashes.remove(it.key());
                 }
-                if (res == SaveResult::SaveOk) {
-                    res = rres;
+                if (rres != SaveResult::SaveOk) {
+                    result.insert(it.key(), it.value());
+                    if (res == SaveResult::SaveOk) {
+                        res = rres;
+                    }
                 }
             }
         }
@@ -197,13 +205,20 @@ public:
         for (const T& t : std::as_const(newMap)) {
             if (t.modified()) {
                 const SaveResult lres = save(t, baseDir);
-                if (res == SaveResult::SaveOk) {
-                    res = lres;
+                if (lres != SaveResult::SaveOk) {
+                    if (_map.contains(t.name())) {
+                        result.insert(t.name(), _map.value(t.name()));
+                    } else {
+                        result.remove(t.name());
+                    }
+                    if (res == SaveResult::SaveOk) {
+                        res = lres;
+                    }
                 }
             }
         }
 
-        _map = std::move(newMap);
+        _map = std::move(result);
         return res;
     }
 

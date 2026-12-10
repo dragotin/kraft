@@ -507,9 +507,17 @@ int XmlIndexDb::updateIndexFromXml()
 
     database.transaction();
 
-    int cntUpdated{0};
-    int cntRemoved{0};
-    QSet<QString> seen;
+    // First collect all document files. The same uuid might exist in more than one
+    // month folder, ie. if removing the old file after a date change failed or while
+    // a sync client is not finished. Then the newest file is used, otherwise the
+    // index would flip between the files on every scan.
+    struct Candidate {
+        QString subPath;
+        QFileInfo fileInfo;
+        FileStamp stamp;
+    };
+    QHash<QString, Candidate> candidates;
+
     const QDir::Filters filter{QDir::Dirs | QDir::NoDotAndDotDot};
     const QFileInfoList years = QDir(dir).entryInfoList(filter, QDir::Name);
 
@@ -527,30 +535,50 @@ int XmlIndexDb::updateIndexFromXml()
                     qWarning() << "Ignoring file in document tree:" << docFi.absoluteFilePath();
                     continue;
                 }
-                const QString subPath = QString("%1/%2/%3").arg(yearFi.fileName(), mFi.fileName(), uuid);
-                const FileStamp stamp = fileStamp(docFi);
-                seen.insert(uuid);
+                Candidate c{QString("%1/%2/%3").arg(yearFi.fileName(), mFi.fileName(), uuid), docFi, fileStamp(docFi)};
 
-                const auto it = known.constFind(uuid);
-                if (it != known.constEnd() && it->first == subPath && it->second == stamp) {
-                    continue; // unchanged
+                auto it = candidates.find(uuid);
+                if (it == candidates.end()) {
+                    candidates.insert(uuid, c);
+                    continue;
                 }
-
-                KraftDoc doc;
-                if (DocumentMan::self()->loadMetaFromFilename(docFi.absoluteFilePath(), &doc)) {
-                    if (doc.uuid() != uuid) {
-                        qWarning() << "Document uuid" << doc.uuid() << "does not match the file name" << docFi.absoluteFilePath();
-                        seen.remove(uuid);
-                        continue;
-                    }
-                    // use the real location of the file as sub path
-                    if (writeEntry(&doc, subPath, stamp)) {
-                        cntUpdated++;
-                    }
-                } else {
-                    qDebug() << "Unable to load meta data from file for" << docFi.absoluteFilePath();
+                qWarning() << "Document" << uuid << "exists more than once:" << it->subPath << c.subPath;
+                const auto knownIt = known.constFind(uuid);
+                const bool cIsKnown = knownIt != known.constEnd() && knownIt->first == c.subPath;
+                if (c.stamp.mtime > it->stamp.mtime || (c.stamp.mtime == it->stamp.mtime && cIsKnown)) {
+                    *it = c;
                 }
             }
+        }
+    }
+
+    int cntUpdated{0};
+    int cntRemoved{0};
+    QSet<QString> seen;
+
+    for (auto cit = candidates.constBegin(); cit != candidates.constEnd(); ++cit) {
+        const QString &uuid = cit.key();
+        const Candidate &c = cit.value();
+        seen.insert(uuid);
+
+        const auto it = known.constFind(uuid);
+        if (it != known.constEnd() && it->first == c.subPath && it->second == c.stamp) {
+            continue; // unchanged
+        }
+
+        KraftDoc doc;
+        if (DocumentMan::self()->loadMetaFromFilename(c.fileInfo.absoluteFilePath(), &doc)) {
+            if (doc.uuid() != uuid) {
+                qWarning() << "Document uuid" << doc.uuid() << "does not match the file name" << c.fileInfo.absoluteFilePath();
+                seen.remove(uuid);
+                continue;
+            }
+            // use the real location of the file as sub path
+            if (writeEntry(&doc, c.subPath, c.stamp)) {
+                cntUpdated++;
+            }
+        } else {
+            qDebug() << "Unable to load meta data from file for" << c.fileInfo.absoluteFilePath();
         }
     }
 

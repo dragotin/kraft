@@ -425,7 +425,7 @@ QString KraftDoc::docIdentifier() const
         re = i18nc("First document type, second date", "%1 from %2 (Draft)", docTypeStr(), dateStr());
     } else {
         // both components are already translated.
-        re = QString("%1 %2").arg(docTypeStr()).arg(ident());
+        re = QString("%1 %2").arg(docTypeStr()).arg(ident().isEmpty() ? i18n("draft") : ident());
         // re = i18nc("First argument is the doctype, like Invoice, followed by the ID", "%1 %2", docType(), ident());
     }
     return re;
@@ -625,8 +625,6 @@ QString KraftDoc::reducedTaxPercentStr() const
 
 QString KraftDoc::ident() const
 {
-    if (mIdent.isEmpty())
-        return QStringLiteral("draft");
     return mIdent;
 }
 

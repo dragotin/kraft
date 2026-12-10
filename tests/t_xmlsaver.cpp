@@ -3,6 +3,7 @@
 
 #include <QTemporaryDir>
 #include <QFile>
+#include <QLockFile>
 #include <xmlindexdb.h>
 
 #include "qtestcase.h"
@@ -356,6 +357,42 @@ private Q_SLOTS:
         // totals survive the round-trip
         QCOMPARE(doc2.nettoSum().toDouble(),   doc.nettoSum().toDouble());
         QCOMPARE(doc2.bruttoSum().toDouble(),  doc.bruttoSum().toDouble());
+    }
+
+    // if the document file is locked by somebody else, saving fails and the
+    // document is left unchanged, so that it can be saved again later
+    void saveFailsOnLockedFile_data()
+    {
+        QTest::addColumn<int>("state");
+        QTest::addColumn<QString>("ident");
+        QTest::newRow("new") << int(KraftDocState::State::New) << QString();
+        QTest::newRow("converted") << int(KraftDocState::State::Converted) << QStringLiteral("CONV-1");
+    }
+
+    void saveFailsOnLockedFile()
+    {
+        QFETCH(int, state);
+        QFETCH(QString, ident);
+
+        DocumentSaverXML xmlSaver;
+        KraftDoc doc;
+        doc.setDate(QDate(2024, 8, 1));
+        doc.setDocType("Rechnung");
+        doc.setUuid(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        doc.setIdent(ident);
+        doc.state().setState(static_cast<KraftDocState::State>(state));
+        const QDateTime lastModified = doc.lastModified();
+
+        QLockFile other(xmlSaver.xmlDocFileName(&doc) + ".lock");
+        QVERIFY(other.tryLock(0));
+
+        QVERIFY(!xmlSaver.saveDocument(&doc));
+        QCOMPARE(int(doc.state().state()), state);
+        QCOMPARE(doc.identRaw(), ident);
+        QCOMPARE(doc.lastModified(), lastModified);
+
+        other.unlock();
+        QVERIFY(xmlSaver.saveDocument(&doc));
     }
 
     void checkTotals()

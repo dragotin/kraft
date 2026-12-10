@@ -293,6 +293,7 @@ int NumberCycles::increaseLocalCounter(const QString& ncName)
         return true;
     }, &nc);
 
+    _lastResult = res;
     if (res != SaveResult::SaveOk) {
         qWarning() << "Could not increase the counter of numbercycle" << ncName << "result" << static_cast<int>(res);
         return -1;
