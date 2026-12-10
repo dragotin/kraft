@@ -1,4 +1,5 @@
 #include <QTest>
+#include <QStandardPaths>
 
 #include <QTemporaryDir>
 #include <QFile>
@@ -24,6 +25,9 @@ private Q_SLOTS:
     // storage tree of kraft.
     void initTestCase()
     {
+        // the document index database goes to the local data dir, keep it out of the users real one
+        QStandardPaths::setTestModeEnabled(true);
+
         Q_ASSERT(_dir.isValid());
 
         // dir.path() returns the unique directory path
@@ -59,7 +63,7 @@ private Q_SLOTS:
         // kraftdemodata ran in another process, register its dir as current one (writes Kraft2.ini into _dir)
         qputenv("KRAFT_DATA_DIR", _dir.path().toUtf8());
         QVERIFY(DefaultProvider::self()->switchToV2BaseDir(_baseDir));
-        // construct only now, otherwise the index opens in the users real data dir
+        // construct only now, after the v2 dir is set up, because the index is tied to the v2 dir
         _indx.emplace();
     }
 
@@ -124,6 +128,101 @@ private Q_SLOTS:
         DocDigest d = _indx->findDigest("2026", "2026/04/" + doc.uuid());
         QCOMPARE(d.rawDate(), QDate(2026, 4, 1));
         QCOMPARE(d.ident(), QString("77-2026"));
+    }
+
+    // the index database must not be in the v2 dir, which might be shared or synced
+    void indexIsLocal()
+    {
+        const QString dbFile = XmlIndexDb::indexDbFile();
+        QVERIFY(QFileInfo::exists(dbFile));
+        QVERIFY(!dbFile.startsWith(_baseDir));
+        QVERIFY(!QFileInfo::exists(_baseDir + "/kraftindx.db"));
+
+        // named after the current dir entry of Kraft2.ini, which is the last component of the v2 dir
+        const QString currDir = QDir(_baseDir).dirName();
+        QCOMPARE(DefaultProvider::self()->currentV2DirUniqueSnippet(), currDir);
+        QCOMPARE(QFileInfo(dbFile).fileName(), QString("kraftindx-%1.db").arg(currDir));
+    }
+
+    // changes made to the xml tree by others, ie. through syncing, are picked up by refresh()
+    void refreshPicksUpExternalChanges()
+    {
+        const QString uuidMoved{"18dd2db9-4b14-5cbc-aee5-8ad02ad0063d"};
+        const QString identRemoved{"202625-9001"};
+        const QString xmlDir{_baseDir + "/xmldoc/2026"};
+
+        QVERIFY(!_indx->xmlPathByIdent(identRemoved).filePath().isEmpty());
+
+        // a document was moved to another month
+        QVERIFY(QDir().mkpath(xmlDir + "/05"));
+        QVERIFY(QFile::rename(xmlDir + "/06/" + uuidMoved + ".xml", xmlDir + "/05/" + uuidMoved + ".xml"));
+        // a document was removed
+        QVERIFY(QFile::remove(_indx->xmlPathByIdent(identRemoved).filePath()));
+        // a sync client created a conflict file
+        QVERIFY(QFile::copy(xmlDir + "/05/" + uuidMoved + ".xml", xmlDir + "/06/" + uuidMoved + " (conflicted copy).xml"));
+
+        QVERIFY(_indx->refresh());
+        // nothing changed since the last refresh
+        QVERIFY(!_indx->refresh());
+
+        QCOMPARE(_indx->xmlPathByUuid(uuidMoved).filePath(), xmlDir + "/05/" + uuidMoved + ".xml");
+        QVERIFY(_indx->xmlPathByIdent(identRemoved).filePath().isEmpty());
+        // added in addAndUpdateEntry without a file
+        QVERIFY(_indx->xmlPathByUuid("aaaaaaaa-1111-2222-3333-444444444444").filePath().isEmpty());
+    }
+
+    // if a document exists in two month folders, the newest file is used and the
+    // index does not flip between them on every refresh
+    void duplicateUuidUsesNewestFile()
+    {
+        const QString uuid{"18dd2db9-4b14-5cbc-aee5-8ad02ad0063d"};
+        const QString current = _indx->xmlPathByUuid(uuid).filePath();
+        QVERIFY(!current.isEmpty());
+
+        // an outdated copy in another folder, older than the current file
+        const QString xmlDir{_baseDir + "/xmldoc/2026"};
+        QVERIFY(QDir().mkpath(xmlDir + "/02"));
+        const QString old = xmlDir + "/02/" + uuid + ".xml";
+        QVERIFY(QFile::copy(current, old));
+        {
+            QFile f(old);
+            QVERIFY(f.open(QIODevice::ReadWrite));
+            QVERIFY(f.setFileTime(QFileInfo(current).lastModified().addSecs(-3600), QFileDevice::FileModificationTime));
+        }
+
+        _indx->refresh();
+        QCOMPARE(_indx->xmlPathByUuid(uuid).filePath(), current);
+        QVERIFY(!_indx->refresh());
+        QVERIFY(!_indx->refresh());
+        QCOMPARE(_indx->xmlPathByUuid(uuid).filePath(), current);
+
+        QVERIFY(QFile::remove(old));
+    }
+
+    // a file changed with the same mtime, ie. within the mtime resolution of SMB,
+    // is detected through its changed size
+    void refreshDetectsSizeChangeWithSameMtime()
+    {
+        const QString uuid{"18dd2db9-4b14-5cbc-aee5-8ad02ad0063d"};
+        const QString fileName = _indx->xmlPathByUuid(uuid).filePath();
+        QFile file(fileName);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QByteArray content = file.readAll();
+        const QDateTime mtime = file.fileTime(QFileDevice::FileModificationTime);
+        file.close();
+
+        QVERIFY(content.contains("Am Oberberg 12\n"));
+        content.replace("Am Oberberg 12\n", "Am Oberberg 123\n");
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QVERIFY(file.write(content) == content.size());
+        QVERIFY(file.flush()); // otherwise close() writes and sets a new mtime
+        QVERIFY(file.setFileTime(mtime, QFileDevice::FileModificationTime));
+        file.close();
+        QCOMPARE(QFileInfo(fileName).lastModified().toMSecsSinceEpoch(), mtime.toMSecsSinceEpoch());
+
+        QVERIFY(_indx->refresh());
+        const DocDigest d = _indx->findDigest("2026", uuid);
+        QVERIFY(d.clientAddress().contains("Am Oberberg 123"));
     }
 
 private:

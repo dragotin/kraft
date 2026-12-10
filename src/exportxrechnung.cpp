@@ -33,6 +33,8 @@
 
 #include <KLocalizedString>
 
+using namespace Qt::StringLiterals;
+
 ExporterXRechnung::ExporterXRechnung(QObject *parent)
     : QObject(parent),
       _validateWithSchema {false},
@@ -40,7 +42,6 @@ ExporterXRechnung::ExporterXRechnung(QObject *parent)
 {
 
 }
-
 
 QString ExporterXRechnung::templateFile() const
 {
@@ -67,7 +68,7 @@ bool ExporterXRechnung::exportDocument(const QString& uuid)
     }
     _docTypeStr = doc->docTypeStr();
     // A draft has no final number yet, its ident is only a placeholder.
-    _docIdent = doc->isDraftState() || doc->ident().isEmpty() ? QStringLiteral("draft") : doc->ident();
+    _docIdent = doc->isDraftState() || doc->ident().isEmpty() ? u"draft"_s : doc->ident();
     _buyerRef = doc->buyerRef();
     _dueDate = doc->dueDate();
 

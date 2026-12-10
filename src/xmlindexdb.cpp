@@ -16,7 +16,11 @@
  ***************************************************************************/
 #include <QDir>
 #include <QElapsedTimer>
+#include <QHash>
+#include <QStandardPaths>
+#include <QUuid>
 #include <QJsonArray>
+#include <QSet>
 #include <QSqlError>
 #include <QSqlQuery>
 
@@ -29,13 +33,13 @@
 #include "doctype.h"
 
 const QString XmlIndexDb::ConnectionName = QStringLiteral("kraftXmlIndex");
-const QString XmlIndexDb::DbFileName = QStringLiteral("kraftindx.db");
-const int XmlIndexDb::SchemaVersion = 1;
+const int XmlIndexDb::SchemaVersion = 3;
 
 QMultiMap<QDate, QString> XmlIndexDb::_dateMap = QMultiMap<QDate, QString>();
 
 namespace {
 const QString DocColumns = QStringLiteral("uuid, ident, docType, docDate, subPath, lastModified, clientUid, clientAddress, prjtLabel, state, whiteboard");
+
 
 bool execOrWarn(QSqlQuery &q, const QString &sql = QString())
 {
@@ -58,29 +62,54 @@ QSqlDatabase XmlIndexDb::db() const
     return QSqlDatabase::database(ConnectionName, false);
 }
 
+// The index database is a local cache of the XML files. It is kept in the users local
+// data directory and not in the v2 dir, because the v2 dir might be shared with other
+// users or synced, which does not work with a SQLite database.
+// There is one index database per v2 dir, named after the current dir snippet of the
+// v2 dir as stored in Kraft2.ini, which is the same for all users of a shared v2 dir.
+QString XmlIndexDb::indexDbFile()
+{
+    const QString currDir = DefaultProvider::self()->currentV2DirUniqueSnippet();
+
+    const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    QDir dir{dataDir};
+    dir.mkpath(dataDir);
+
+    return dir.absoluteFilePath(QStringLiteral("kraftindx-%1.db").arg(currDir));
+}
+
 void XmlIndexDb::initIndex()
 {
-    const QDir dir{DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::Root)};
-    const QString dbFile = dir.absoluteFilePath(DbFileName);
+    const QString dbFile = indexDbFile();
     // XmlIndexDb objects are short living, only open once per base dir
     if (db().isOpen() && db().databaseName() == dbFile) {
         return;
     }
-    const bool isNew = !QFileInfo::exists(dbFile);
 
     if (!openDb(dbFile)) {
         return;
     }
 
-    if (isNew) {
-        QElapsedTimer timer;
-        timer.start();
-        // always build the index from the xml files because the json index does not contain
-        // all data
-        buildIndexFromXml();
-        qDebug() << "Built the index database in" << timer.elapsed() << "msec";
+    // XML files might have been added, changed or removed by other users of the
+    // v2 dir since the index was last used, ie. through syncing. Bring it up to date.
+    QElapsedTimer timer;
+    timer.start();
+    updateIndexFromXml();
+    qDebug() << "Updated the index database in" << timer.elapsed() << "msec";
+
+    buildDateMap();
+}
+
+bool XmlIndexDb::refresh()
+{
+    if (!db().isOpen()) {
+        return false;
+    }
+    if (updateIndexFromXml() == 0) {
+        return false;
     }
     buildDateMap();
+    return true;
 }
 
 bool XmlIndexDb::openDb(const QString &dbFile)
@@ -131,7 +160,9 @@ bool XmlIndexDb::createSchema()
                                             "clientAddress TEXT,"
                                             "prjtLabel     TEXT,"
                                             "state         TEXT,"
-                                            "whiteboard    TEXT)"));
+                                            "whiteboard    TEXT,"
+                                            "fileMtime     INTEGER,"
+                                            "fileSize      INTEGER)"));
     ok = ok && execOrWarn(q, QStringLiteral("CREATE INDEX IF NOT EXISTS docindex_ident ON docindex(ident)"));
     ok = ok && execOrWarn(q, QStringLiteral("CREATE INDEX IF NOT EXISTS docindex_date ON docindex(docDate)"));
 
@@ -139,6 +170,18 @@ bool XmlIndexDb::createSchema()
         q.prepare(QStringLiteral("INSERT OR IGNORE INTO meta (key, value) VALUES ('schemaVersion', :v)"));
         q.bindValue(":v", QString::number(SchemaVersion));
         ok = execOrWarn(q);
+    }
+
+    // The index is only a cache: If the schema version differs, drop it and build it again.
+    if (ok && execOrWarn(q, QStringLiteral("SELECT value FROM meta WHERE key = 'schemaVersion'")) && q.next()) {
+        const int version = q.value(0).toInt();
+        q.finish();
+        if (version != SchemaVersion) {
+            qDebug() << "Index schema version" << version << "differs from" << SchemaVersion << ", rebuilding";
+            ok = execOrWarn(q, QStringLiteral("DROP TABLE docindex"));
+            ok = ok && execOrWarn(q, QStringLiteral("DELETE FROM meta WHERE key = 'schemaVersion'"));
+            ok = ok && createSchema();
+        }
     }
     return ok;
 }
@@ -334,18 +377,31 @@ QString XmlIndexDb::subPathForDoc(KraftDoc *doc)
     return QString("%1/%2/%3").arg(d.year(), 4, 10, QLatin1Char('0')).arg(d.month(), 2, 10, QLatin1Char('0')).arg(doc->uuid());
 }
 
-bool XmlIndexDb::writeEntry(KraftDoc *doc, const QString &subPath)
+// The modification time alone is not reliable to detect a changed file: Some file
+// systems (SMB, FAT) have a resolution of 1-2 seconds, NFS caches attributes and sync
+// clients set the mtime of the originating machine. The size is compared as well, which
+// catches most changes with an unchanged mtime. As the index is only a cache, that is
+// considered good enough, compared to reading all files on every refresh.
+XmlIndexDb::FileStamp XmlIndexDb::fileStamp(const QFileInfo &fi)
 {
-    QJsonObject obj;
+    FileStamp stamp;
+    if (fi.exists()) {
+        stamp.mtime = fi.lastModified().toMSecsSinceEpoch();
+        stamp.size = fi.size();
+    }
+    return stamp;
+}
 
+bool XmlIndexDb::writeEntry(KraftDoc *doc, const QString &subPath, const FileStamp &stamp)
+{
     if (doc == nullptr) {
         return false;
     }
 
     QSqlQuery q(db());
     q.prepare(QStringLiteral("INSERT OR REPLACE INTO docindex (%1) VALUES "
-                             "(:uuid, :ident, :docType, :docDate, :subPath, :lastModified, :clientUid, :clientAddress, :prjtLabel, :state, :whiteboard)")
-                  .arg(DocColumns));
+                             "(:uuid, :ident, :docType, :docDate, :subPath, :lastModified, :clientUid, :clientAddress, :prjtLabel, :state, :whiteboard, :fileMtime, :fileSize)")
+                  .arg(DocColumns + QStringLiteral(", fileMtime, fileSize")));
 
     q.bindValue(":uuid", doc->uuid());
     q.bindValue(":ident", doc->ident());
@@ -358,6 +414,8 @@ bool XmlIndexDb::writeEntry(KraftDoc *doc, const QString &subPath)
     q.bindValue(":prjtLabel", doc->projectLabel());
     q.bindValue(":state", doc->state().stateString());
     q.bindValue(":whiteboard", doc->whiteboard());
+    q.bindValue(":fileMtime", stamp.mtime);
+    q.bindValue(":fileSize", stamp.size);
 
     return execOrWarn(q);
 }
@@ -372,7 +430,8 @@ void XmlIndexDb::addEntry(KraftDoc *doc)
     Q_ASSERT(!doc->uuid().isEmpty());
 
     const QString entry = subPathForDoc(doc);
-    if (writeEntry(doc, entry) && doc->date().isValid()) {
+    const FileStamp stamp = fileStamp(fullPathWithExtension(entry, ".xml"));
+    if (writeEntry(doc, entry, stamp) && doc->date().isValid()) {
         _dateMap.insert(doc->date(), entry);
     }
 }
@@ -394,7 +453,8 @@ void XmlIndexDb::updateEntry(KraftDoc *doc)
         oldDate = QDate::fromString(q.value(1).toString(), Qt::ISODate);
     }
 
-    if (writeEntry(doc, entry)) {
+    const FileStamp stamp = fileStamp(fullPathWithExtension(entry, ".xml"));
+    if (writeEntry(doc, entry, stamp)) {
         // the date might have changed. Only look at the entries of the old date
         // instead of iterating the whole map, which is slow for bulk updates.
         if (!oldEntry.isEmpty() && oldDate.isValid()) {
@@ -413,21 +473,51 @@ void XmlIndexDb::updateEntry(KraftDoc *doc)
     }
 }
 
-// Scans all xml documents and adds them to the index database
-void XmlIndexDb::buildIndexFromXml()
+// Scans all xml documents and syncs the index database with them:
+// Files that are new or have a different modification time or size than recorded in
+// the index are (re-)read, entries without file are removed. On an empty
+// index, that builds the whole index.
+// Returns the number of changed index entries.
+int XmlIndexDb::updateIndexFromXml()
 {
     const QString dir{DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::XmlDocs)};
 
     QFileInfo fi(dir);
     if (!(fi.exists() && fi.isDir())) {
         qDebug() << "Base path is not valid:" << dir;
-        return;
+        return 0;
     }
 
     QSqlDatabase database = db();
+
+    // what the index knows: uuid -> (subPath, file stamp)
+    QHash<QString, QPair<QString, FileStamp>> known;
+    {
+        QSqlQuery q(database);
+        q.setForwardOnly(true);
+        if (execOrWarn(q, QStringLiteral("SELECT uuid, subPath, fileMtime, fileSize FROM docindex"))) {
+            while (q.next()) {
+                FileStamp stamp;
+                stamp.mtime = q.value(2).toLongLong();
+                stamp.size = q.value(3).isNull() ? -1 : q.value(3).toLongLong();
+                known.insert(q.value(0).toString(), {q.value(1).toString(), stamp});
+            }
+        }
+    }
+
     database.transaction();
 
-    int cnt{0};
+    // First collect all document files. The same uuid might exist in more than one
+    // month folder, ie. if removing the old file after a date change failed or while
+    // a sync client is not finished. Then the newest file is used, otherwise the
+    // index would flip between the files on every scan.
+    struct Candidate {
+        QString subPath;
+        QFileInfo fileInfo;
+        FileStamp stamp;
+    };
+    QHash<QString, Candidate> candidates;
+
     const QDir::Filters filter{QDir::Dirs | QDir::NoDotAndDotDot};
     const QFileInfoList years = QDir(dir).entryInfoList(filter, QDir::Name);
 
@@ -438,19 +528,73 @@ void XmlIndexDb::buildIndexFromXml()
             const QFileInfoList docEntries = QDir(mFi.absoluteFilePath()).entryInfoList({"*.xml"}, QDir::Files, QDir::NoSort);
 
             for (const QFileInfo &docFi : docEntries) {
-                KraftDoc doc;
-                if (DocumentMan::self()->loadMetaFromFilename(docFi.absoluteFilePath(), &doc)) {
-                    // use the real location of the file as sub path
-                    const QString subPath = QString("%1/%2/%3").arg(yearFi.fileName(), mFi.fileName(), docFi.completeBaseName());
-                    if (writeEntry(&doc, subPath)) {
-                        cnt++;
-                    }
-                } else {
-                    qDebug() << "Unable to load meta data from file for" << docFi.absoluteFilePath();
+                // Document files are named <uuid>.xml. Skip everything else, for example
+                // conflict copies created by sync clients.
+                const QString uuid = docFi.completeBaseName();
+                if (QUuid::fromString(uuid).toString(QUuid::WithoutBraces) != uuid.toLower()) {
+                    qWarning() << "Ignoring file in document tree:" << docFi.absoluteFilePath();
+                    continue;
+                }
+                Candidate c{QString("%1/%2/%3").arg(yearFi.fileName(), mFi.fileName(), uuid), docFi, fileStamp(docFi)};
+
+                auto it = candidates.find(uuid);
+                if (it == candidates.end()) {
+                    candidates.insert(uuid, c);
+                    continue;
+                }
+                qWarning() << "Document" << uuid << "exists more than once:" << it->subPath << c.subPath;
+                const auto knownIt = known.constFind(uuid);
+                const bool cIsKnown = knownIt != known.constEnd() && knownIt->first == c.subPath;
+                if (c.stamp.mtime > it->stamp.mtime || (c.stamp.mtime == it->stamp.mtime && cIsKnown)) {
+                    *it = c;
                 }
             }
         }
     }
+
+    int cntUpdated{0};
+    int cntRemoved{0};
+    QSet<QString> seen;
+
+    for (auto cit = candidates.constBegin(); cit != candidates.constEnd(); ++cit) {
+        const QString &uuid = cit.key();
+        const Candidate &c = cit.value();
+        seen.insert(uuid);
+
+        const auto it = known.constFind(uuid);
+        if (it != known.constEnd() && it->first == c.subPath && it->second == c.stamp) {
+            continue; // unchanged
+        }
+
+        KraftDoc doc;
+        if (DocumentMan::self()->loadMetaFromFilename(c.fileInfo.absoluteFilePath(), &doc)) {
+            if (doc.uuid() != uuid) {
+                qWarning() << "Document uuid" << doc.uuid() << "does not match the file name" << c.fileInfo.absoluteFilePath();
+                seen.remove(uuid);
+                continue;
+            }
+            // use the real location of the file as sub path
+            if (writeEntry(&doc, c.subPath, c.stamp)) {
+                cntUpdated++;
+            }
+        } else {
+            qDebug() << "Unable to load meta data from file for" << c.fileInfo.absoluteFilePath();
+        }
+    }
+
+    // remove the entries of files that disappeared
+    QSqlQuery del(database);
+    del.prepare(QStringLiteral("DELETE FROM docindex WHERE uuid = :uuid"));
+    for (auto it = known.constBegin(); it != known.constEnd(); ++it) {
+        if (!seen.contains(it.key())) {
+            del.bindValue(":uuid", it.key());
+            if (execOrWarn(del)) {
+                cntRemoved++;
+            }
+        }
+    }
+
     database.commit();
-    qDebug() << "Indexed" << cnt << "xml files";
+    qDebug() << "Index update: Read" << cntUpdated << "xml files, removed" << cntRemoved << "entries, total" << seen.size();
+    return cntUpdated + cntRemoved;
 }

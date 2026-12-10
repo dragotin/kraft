@@ -31,7 +31,9 @@ class DocTypes;
 
 /**
  * @brief XmlIndexDb - document index of the XML documents, kept in an
- * independent SQLite database file in the Kraft v2 root directory.
+ * independent SQLite database file in the users local data directory
+ * (ie. ~/.local/share/kraft/kraftindx-<currentDir>.db). It is not stored in the v2 dir, because
+ * the v2 dir can be shared between users or synced, which SQLite does not support.
  *
  * It is a drop-in replacement for XmlDocIndex with the same interface.
  * The database uses its own named connection, so it does not interfere
@@ -51,14 +53,16 @@ class DocTypes;
  *     prjtLabel     TEXT
  *     state         TEXT              - KraftDocState string
  *     whiteboard    TEXT
+ *     fileMtime     INTEGER           - modification time of the xml file in msecs since epoch (UTC)
+ *     fileSize      INTEGER           - size of the xml file in bytes
  *
  *   indexes on ident and docDate.
  *
  *   meta (key TEXT PRIMARY KEY, value TEXT) - holds the schema version.
  *
- * If the database file does not exist, it is created and populated: from
- * the legacy JSON index file if available, otherwise by scanning all XML
- * documents.
+ * When the index is opened, it is synced with the XML files: new and changed
+ * files (by modification time and size) are read, entries of removed files are dropped.
+ * Thus an empty index gets fully populated.
  */
 class XmlIndexDb
 {
@@ -87,8 +91,14 @@ public:
     // all digests in the index, sorted by document date, newest first
     QList<DocDigest> allDigests();
 
+    // re-scans the xml files to pick up changes made by others, ie. through syncing.
+    // Returns true if the index was changed.
+    bool refresh();
+
+    // the file name of the index database for the current v2 dir
+    static QString indexDbFile();
+
     static const QString ConnectionName;
-    static const QString DbFileName;
     static const int SchemaVersion;
 
 private:
@@ -98,10 +108,21 @@ private:
     bool openDb(const QString &dbFile);
     bool createSchema();
     QString subPathBy(const QString &column, const QString &value);
-    bool writeEntry(KraftDoc *doc, const QString &subPath);
+    // modification time and size of an xml file, to detect changed files without reading them
+    struct FileStamp {
+        qint64 mtime{0};
+        qint64 size{-1};
+        bool operator==(const FileStamp &other) const
+        {
+            return mtime == other.mtime && size == other.size;
+        }
+    };
+    static FileStamp fileStamp(const QFileInfo &fi);
+
+    bool writeEntry(KraftDoc *doc, const QString &subPath, const FileStamp &stamp);
     DocDigest toDocDigest(const QSqlQuery &q, const DocTypes &docTypes);
 
-    void buildIndexFromXml();
+    int updateIndexFromXml();
     void buildDateMap();
     void initIndex();
 
