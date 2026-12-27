@@ -79,7 +79,6 @@ private:
   DocTypes mDocTypes;
   XmlDirLister<DocType>::Map _dts;
 
-  QStringList mRemovedTypes;
   QString mExampleDocType;
   QString mExampleAddressUid;
 };

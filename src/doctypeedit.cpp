@@ -232,7 +232,6 @@ void DocTypeEdit::slotEditDocType()
     dt.setName(newName);
     _dts.insert(newName, dt);
     _dts.remove(currName);
-    mRemovedTypes.append(currName);
 
 }
 
@@ -251,7 +250,6 @@ void DocTypeEdit::slotRemoveDocType()
     Q_ASSERT(_dts.keys().contains(currName));
     const DocType dt = _dts[currName];
     _dts.remove(currName);
-    mRemovedTypes.append(currName);
     delete currItem;
 
 }
@@ -411,9 +409,6 @@ void DocTypeEdit::slotNumberCycleChanged( const QString& newCycle )
 void DocTypeEdit::saveDocTypes()
 {
     const auto res = mDocTypes.saveAll(_dts);
-    for (const auto &rf : mRemovedTypes) {
-        mDocTypes.remove(rf);
-    }
 
     if (res == DocTypes::SaveResult::Conflict) {
         QMessageBox::warning(this, i18n("Document Types"),
