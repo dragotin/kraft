@@ -18,6 +18,8 @@ Changes since version 2.1.0: #######################################
   a shared file system (NFS, SMB). Files are locked while saving
 - Feature: The document list picks up documents added, changed or
   removed by other users
+- Fix: Saving a document that was changed by another user in the meantime
+  is refused, the editor stays open instead of losing the changes
 - Improvement: The document index is stored per user in the local data
   directory, no longer in the shared Kraft data directory
 - Fix: Number cycles can not hand out the same document number twice

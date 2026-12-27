@@ -334,6 +334,11 @@ public:
 
     KraftDocState& state() { return _state; }
 
+    // Hash of the document file as it was last loaded or saved, to detect changes made
+    // by other users. Empty if the document was not stored yet.
+    QByteArray fileHash() const { return _fileHash; }
+    void setFileHash(const QByteArray &hash) { _fileHash = hash; }
+
     bool individualTaxesDocument() const;
     bool fullTaxesDocument() const;
     bool reducedTaxesDocument() const;
@@ -349,7 +354,8 @@ public:
     void finalize();
     void slotNewIdent(const QString&);
 
-    void slotDeleteDoc();
+    // returns false if the state does not allow to delete or if saving failed
+    bool slotDeleteDoc();
 
 
 Q_SIGNALS:
@@ -405,6 +411,7 @@ private:
     DocPositionList mPositions;
     DBIdList mRemovePositions;
     KraftDocState   _state;
+    QByteArray      _fileHash;
 
     double _fullTax, _redTax;
     friend class DocumentMan;

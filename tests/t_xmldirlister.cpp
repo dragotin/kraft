@@ -406,6 +406,35 @@ private Q_SLOTS:
         QCOMPARE(fresh.save(b), Items::SaveResult::SaveOk);
     }
 
+    // a file that was loaded and then removed by others is not recreated from the cache
+    void removedFileConflicts() {
+        Items first;
+        Item z;
+        z.setName("Zeta");
+        z.setValue("1");
+        QCOMPARE(first.save(z), Items::SaveResult::SaveOk);
+
+        Items stale;
+        XmlDirLister<Item>::Map m = stale.map();
+        QVERIFY(m.contains("Zeta"));
+
+        XmlDirLister<Item>::Map fm = first.map();
+        fm.remove("Zeta");
+        QCOMPARE(first.saveAll(fm), Items::SaveResult::SaveOk);
+
+        const auto change = [](Item &i) { i.setValue("2"); return true; };
+        QCOMPARE(stale.modify("Zeta", change), Items::SaveResult::Conflict);
+        z.setValue("2");
+        QCOMPARE(stale.save(z), Items::SaveResult::Conflict);
+        QVERIFY(!Items().map().contains("Zeta"));
+
+        // removing it as well is no conflict, and then it can be created again
+        m.remove("Zeta");
+        QCOMPARE(stale.saveAll(m), Items::SaveResult::SaveOk);
+        QCOMPARE(stale.save(z), Items::SaveResult::SaveOk);
+        QCOMPARE(stale.saveAll(m), Items::SaveResult::SaveOk);
+    }
+
     // the lock backend can be replaced, ie. by one that locks on a WebDAV server
     void customLockBackend() {
         int created{0};

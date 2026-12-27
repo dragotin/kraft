@@ -113,7 +113,8 @@ public:
     // If func returns false, nothing is written and Unchanged is returned. In that
     // case, result contains the current version as read from disk, without the
     // changes func might have done before returning false.
-    // If no file exists yet, func is called on the item known to this lister.
+    // If no file exists yet, func is called on the item known to this lister. If the
+    // file was removed since it was loaded, Conflict is returned.
     SaveResult modify(const QString& key, const std::function<bool(T&)>& func, T* result = nullptr) {
         if (key.isEmpty()) {
             return SaveResult::NameFail;
@@ -132,6 +133,9 @@ public:
             if (!readFile(fileName, t, content)) {
                 return SaveResult::OpenFail;
             }
+        } else if (_hashes.contains(key)) {
+            // somebody else removed or renamed the file, the cached item is outdated
+            return SaveResult::Conflict;
         } else {
             t = _map.value(key);
         }
@@ -185,7 +189,7 @@ public:
                 XmlFileLock lock(fname);
                 if (!lock.lock()) {
                     rres = SaveResult::Locked;
-                } else if (baseDir.isEmpty() && changedOnDisk(it.key(), fname)) {
+                } else if (baseDir.isEmpty() && QFile::exists(fname) && changedOnDisk(it.key(), fname)) {
                     rres = SaveResult::Conflict;
                 } else if (QFile::exists(fname) && !QFile::remove(fname)) {
                     rres = SaveResult::RemoveFail;
@@ -254,8 +258,8 @@ private:
     bool changedOnDisk(const QString& key, const QString& fileName) const {
         QFile file(fileName);
         if (!file.exists()) {
-            // the file was removed by someone else, or the item is new
-            return false;
+            // removed by someone else if it was seen before, otherwise the item is new
+            return _hashes.contains(key);
         }
         if (!file.open(QIODevice::ReadOnly)) {
             return true;

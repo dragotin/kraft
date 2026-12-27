@@ -1,6 +1,7 @@
 #include <QTest>
 #include <QStandardPaths>
 
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QFile>
 #include <QDir>
@@ -141,7 +142,20 @@ private Q_SLOTS:
         // named after the current dir entry of Kraft2.ini, which is the last component of the v2 dir
         const QString currDir = QDir(_baseDir).dirName();
         QCOMPARE(DefaultProvider::self()->currentV2DirUniqueSnippet(), currDir);
-        QCOMPARE(QFileInfo(dbFile).fileName(), QString("kraftindx-%1.db").arg(currDir));
+        QVERIFY(QFileInfo(dbFile).fileName().startsWith(QString("kraftindx-%1-").arg(currDir)));
+
+        // a copy of the data tree has the same snippet, but needs its own index
+        QTemporaryDir copy;
+        const QString copyDir = copy.path() + "/" + currDir;
+        QVERIFY(QDir().mkpath(copyDir));
+        qputenv("KRAFT_DATA_DIR", copy.path().toUtf8());
+        QVERIFY(DefaultProvider::self()->switchToV2BaseDir(copyDir));
+        QCOMPARE(DefaultProvider::self()->currentV2DirUniqueSnippet(), currDir);
+        const QString copyDbFile = XmlIndexDb::indexDbFile();
+        qputenv("KRAFT_DATA_DIR", _dir.path().toUtf8());
+        QVERIFY(DefaultProvider::self()->switchToV2BaseDir(_baseDir));
+        QVERIFY(copyDbFile != dbFile);
+        QCOMPARE(XmlIndexDb::indexDbFile(), dbFile);
     }
 
     // changes made to the xml tree by others, ie. through syncing, are picked up by refresh()
@@ -223,6 +237,27 @@ private Q_SLOTS:
         QVERIFY(_indx->refresh());
         const DocDigest d = _indx->findDigest("2026", uuid);
         QVERIFY(d.clientAddress().contains("Am Oberberg 123"));
+    }
+
+    // a second Kraft process has already updated the shared index, so that the scan finds
+    // no changed file. The change still has to be reported once.
+    void refreshDetectsOtherProcess()
+    {
+        QVERIFY(!_indx->refresh());
+        const QString uuid{"18dd2db9-4b14-5cbc-aee5-8ad02ad0063d"};
+        {
+            QSqlDatabase other = QSqlDatabase::addDatabase("QSQLITE", "otherProcess");
+            other.setDatabaseName(XmlIndexDb::indexDbFile());
+            QVERIFY(other.open());
+            QSqlQuery q(other);
+            QVERIFY(q.exec(QString("UPDATE docindex SET docDate='2026-06-29' WHERE uuid='%1'").arg(uuid)));
+            QCOMPARE(q.numRowsAffected(), 1);
+        }
+        QSqlDatabase::removeDatabase("otherProcess");
+
+        QVERIFY(_indx->refresh());
+        QVERIFY(XmlIndexDb::dateMap().values(QDate(2026, 6, 29)).contains("2026/05/" + uuid));
+        QVERIFY(!_indx->refresh());
     }
 
 private:

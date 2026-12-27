@@ -752,28 +752,28 @@ void KraftDoc::slotNewIdent(const QString& ident)
     delete generator;
 }
 
-void KraftDoc::slotDeleteDoc()
+bool KraftDoc::slotDeleteDoc()
 {
     auto nowState = state().state();
 
     if (nowState == KraftDocState::State::Final) {
         qDebug() << "Document is in final state, can not be deleted";
-        return;
+        return false;
     }
     if (nowState == KraftDocState::State::Deleted) {
         qDebug() << "Document is already in deleted state";
-        return;
+        return false;
     }
 
     QList<KraftDocState::State> allowed = KraftDocState::validFollowStates(nowState);
     if (!allowed.contains(KraftDocState::State::Deleted)) {
         qDebug() << "Document state can not be followed by Deleted state" << state().stateString();
-        return;
+        return false;
     }
     state().setState(KraftDocState::State::Deleted);
 
     DocumentMan *man = DocumentMan::self();
-    man->saveDocument(this);
+    return man->saveDocument(this);
 }
 
 Geld KraftDoc::fullTaxNettoSum() const

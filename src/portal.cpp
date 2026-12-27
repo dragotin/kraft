@@ -688,11 +688,12 @@ void Portal::slotCopyDocument(const QString& uuid)
             doc->setAddressUid( wiz->addressUid() );
 
             bool ok = DocumentMan::self()->saveDocument(doc);
-            if (!ok) {
-                qDebug() << "FAILED to save document" << doc->docIdentifier();
+            AllDocsView *dv = m_portalView->allDocsView();
+            if (ok) {
+                dv->slotUpdateView(doc);
+            } else {
+                dv->setErrorMsg(i18n("Could not save the copied document"), DefaultProvider::self()->documentPersister().lastError());
             }
-
-            m_portalView->allDocsView()->slotUpdateView(doc);
         }
         wiz->deleteLater();
     });
@@ -817,10 +818,15 @@ void Portal::slotDeleteDoc()
     DocGuardedPtr doc = docman->openDocumentByUuid(uuid);
 
     if (doc) {
-        doc->slotDeleteDoc();
-
         AllDocsView *dv = m_portalView->allDocsView();
-        dv->slotUpdateView(doc);
+        if (!KraftDocState::validFollowStates(doc->state().state()).contains(KraftDocState::State::Deleted)) {
+            dv->setErrorMsg(i18n("Could not delete the document"),
+                            i18n("A document in the state %1 can not be deleted.", doc->state().stateStringI18n()));
+        } else if (doc->slotDeleteDoc()) {
+            dv->slotUpdateView(doc);
+        } else {
+            dv->setErrorMsg(i18n("Could not delete the document"), DefaultProvider::self()->documentPersister().lastError());
+        }
     }
 }
 
@@ -851,11 +857,14 @@ void Portal::slotFinalizeDoc()
     if (dia->exec() == QDialog::Accepted) {
         qDebug() << "Finalize doc" << uuid << "confirmed";
         connect(doc, &KraftDoc::saved, this, [this, doc](bool ok) {
-            Q_UNUSED(ok)
             AllDocsView *dv = m_portalView->allDocsView();
-            dv->slotUpdateView(doc);
-            const QString uuid = doc->uuid();
-            slotDocumentSelected(uuid); // re-generates PDF and such
+            if (ok) {
+                dv->slotUpdateView(doc);
+                const QString uuid = doc->uuid();
+                slotDocumentSelected(uuid); // re-generates PDF and such
+            } else {
+                dv->setErrorMsg(i18n("Could not finalize the document"), DefaultProvider::self()->documentPersister().lastError());
+            }
             delete doc;
         });
         doc->finalize();

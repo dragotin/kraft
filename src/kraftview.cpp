@@ -1414,8 +1414,14 @@ void KraftView::done( int r )
                 doSave = false;
         }
         //Closed using the OK button .. it can be closed, but data needs saved
-        if( doSave)
-            saveChanges();
+        if (doSave && !saveChanges()) {
+            // keep the editor open, otherwise the changes are lost
+            QMessageBox::warning(this, i18n("Save Document"),
+                                 i18n("The document could not be saved.\n\n%1\n\nThe editor stays open. If saving fails again, copy your changes, "
+                                      "close the document without saving and open it again.",
+                                      DefaultProvider::self()->documentPersister().lastError()));
+            return;
+        }
         Q_EMIT viewClosed( r == 1, m_doc, mModified );
     }
     // remember the sizes of the docassistant splitter if visible.
@@ -1451,12 +1457,12 @@ QDate KraftView::editorDueDate() const
     return set ? m_footerEdit->ui()->_dueDateEdit->date() : QDate();
 }
 
-void KraftView::saveChanges()
+bool KraftView::saveChanges()
 {
     // qDebug () << "Saving changes!";
     if( !m_doc ) {
       // qDebug () << "ERR: No document available in view, return!";
-      return;
+      return false;
     }
     // transfer all values to the document
     m_doc->setDate( m_headerEdit->m_dateEdit->date() );
@@ -1503,6 +1509,7 @@ void KraftView::saveChanges()
     bool ok = DocumentMan::self()->saveDocument(m_doc);
     if (!ok) {
         qDebug() << "document saving failed";
+        return false;
     }
 
     if ( m_doc->state().isNew() ) {
@@ -1511,6 +1518,7 @@ void KraftView::saveChanges()
       KraftSettings::self()->setGreeting( m_footerEdit->greeting() );
       KraftSettings::self()->setSalut( m_headerEdit->m_letterHead->currentIndex() );
     }
+    return true;
 }
 
 void KraftView::slotFocusItem( PositionViewWidget *posWidget, int pos )

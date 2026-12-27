@@ -12,6 +12,7 @@
 #include "documentsaverxml.h"
 #include "defaultprovider.h"
 #include "kraftdb.h"
+#include "docdigest.h"
 #include "docposition.h"
 #include "unitmanager.h"
 
@@ -383,16 +384,141 @@ private Q_SLOTS:
         doc.state().setState(static_cast<KraftDocState::State>(state));
         const QDateTime lastModified = doc.lastModified();
 
-        QLockFile other(xmlSaver.xmlDocFileName(&doc) + ".lock");
+        QLockFile other(DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::XmlDocs) + "/" + doc.uuid() + ".xml.lock");
         QVERIFY(other.tryLock(0));
 
         QVERIFY(!xmlSaver.saveDocument(&doc));
         QCOMPARE(int(doc.state().state()), state);
-        QCOMPARE(doc.identRaw(), ident);
+        QCOMPARE(doc.ident(), ident);
         QCOMPARE(doc.lastModified(), lastModified);
+        QVERIFY(xmlSaver.lastError().contains("being saved by another user"));
 
         other.unlock();
         QVERIFY(xmlSaver.saveDocument(&doc));
+        QVERIFY(xmlSaver.lastError().isEmpty());
+    }
+
+    // the index has the state as written to the file, the caller still sees New
+    void newDocIsIndexedAsDraft()
+    {
+        DocumentSaverXML xmlSaver;
+        KraftDoc doc;
+        doc.setDate(QDate(2024, 9, 1));
+        doc.setDocType("Rechnung");
+        QVERIFY(xmlSaver.saveDocument(&doc));
+        QVERIFY(doc.state().isNew());
+
+        XmlIndexDb indx;
+        QCOMPARE(indx.findDigest("2024", doc.uuid()).state().state(), KraftDocState::State::Draft);
+    }
+
+    // two users open the same draft, one finalizes it (and moves it to another month):
+    // the stale copy of the other one must not overwrite it
+    void staleSaveIsRejected_data()
+    {
+        QTest::addColumn<QDate>("newDate");
+        QTest::newRow("same month") << QDate(2024, 1, 15);
+        QTest::newRow("moved") << QDate(2024, 2, 15);
+    }
+
+    void staleSaveIsRejected()
+    {
+        QFETCH(QDate, newDate);
+
+        DocumentSaverXML xmlSaver;
+        KraftDoc doc;
+        doc.setDate(QDate(2024, 1, 15));
+        doc.setDocType("Rechnung");
+        QVERIFY(xmlSaver.saveDocument(&doc));
+        const QString uuid = doc.uuid();
+        const QString firstFile = xmlSaver.lastSavedFileName();
+
+        KraftDoc mine, stale;
+        QVERIFY(xmlSaver.loadByUuid(uuid, &mine));
+        QVERIFY(xmlSaver.loadByUuid(uuid, &stale));
+
+        mine.setDate(newDate);
+        mine.setIdent("FINAL-1");
+        mine.state().setState(KraftDocState::State::Final);
+        QVERIFY(xmlSaver.saveDocument(&mine));
+        const QString finalFile = xmlSaver.lastSavedFileName();
+        QCOMPARE(QFileInfo::exists(firstFile), firstFile == finalFile);
+
+        stale.setWhiteboard("stale");
+        QVERIFY(!xmlSaver.saveDocument(&stale));
+        QVERIFY(xmlSaver.lastError().contains("changed or removed by another user"));
+        QCOMPARE(QFileInfo::exists(firstFile), firstFile == finalFile);
+
+        KraftDoc check;
+        QVERIFY(xmlSaver.loadByUuid(uuid, &check));
+        QCOMPARE(check.ident(), QString("FINAL-1"));
+        QCOMPARE(check.state().state(), KraftDocState::State::Final);
+
+        // the one who saved last can save again
+        mine.setWhiteboard("again");
+        QVERIFY(xmlSaver.saveDocument(&mine));
+
+        // a removed document is not recreated by a stale copy
+        QVERIFY(QFile::remove(finalFile));
+        QVERIFY(!xmlSaver.saveDocument(&mine));
+        QVERIFY(!QFileInfo::exists(finalFile));
+    }
+
+    // a date change to another month moves the document. The lock of the document is the
+    // same for both months, and the old xml and pdf are only removed after saving.
+    void monthChangeMovesDocument()
+    {
+        DocumentSaverXML xmlSaver;
+        KraftDoc doc;
+        doc.setDate(QDate(2024, 1, 20));
+        doc.setDocType("Rechnung");
+        QVERIFY(xmlSaver.saveDocument(&doc));
+        const QString oldXml = xmlSaver.lastSavedFileName();
+
+        KraftDoc moved;
+        QVERIFY(xmlSaver.loadByUuid(doc.uuid(), &moved));
+
+        XmlIndexDb indx;
+        const QString oldPdf = indx.pdfPathByUuid(doc.uuid()).filePath();
+        QVERIFY(QDir().mkpath(QFileInfo(oldPdf).absolutePath()));
+        QFile pdf(oldPdf);
+        QVERIFY(pdf.open(QIODevice::WriteOnly));
+        pdf.close();
+
+        // somebody else is saving the January version
+        QLockFile other(DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::XmlDocs) + "/" + doc.uuid() + ".xml.lock");
+        QVERIFY(other.tryLock(0));
+
+        moved.setDate(QDate(2024, 2, 20));
+        const QString newXml = xmlSaver.xmlDocFileName(&moved);
+        QVERIFY(newXml != oldXml);
+        QVERIFY(!xmlSaver.saveDocument(&moved));
+        QVERIFY(QFileInfo::exists(oldXml));
+        QVERIFY(QFileInfo::exists(oldPdf));
+        QVERIFY(!QFileInfo::exists(newXml));
+
+        other.unlock();
+        QVERIFY(xmlSaver.saveDocument(&moved));
+        QVERIFY(QFileInfo::exists(newXml));
+        QVERIFY(!QFileInfo::exists(oldXml));
+        QVERIFY(!QFileInfo::exists(oldPdf));
+        QCOMPARE(indx.xmlPathByUuid(doc.uuid()).filePath(), newXml);
+    }
+
+    void writeErrorIsReported()
+    {
+        DocumentSaverXML xmlSaver;
+        KraftDoc doc;
+        doc.setDate(QDate(2024, 10, 1));
+        doc.setDocType("Rechnung");
+        doc.createUuid();
+        // a directory in place of the file can not be written, also not by root
+        const QString file = xmlSaver.xmlDocFileName(&doc);
+        QVERIFY(QDir().mkpath(file));
+
+        QVERIFY(!xmlSaver.saveDocument(&doc));
+        QVERIFY(xmlSaver.lastError().contains(file));
+        QVERIFY(QDir().rmdir(file));
     }
 
     void checkTotals()

@@ -32,7 +32,7 @@ class DocTypes;
 /**
  * @brief XmlIndexDb - document index of the XML documents, kept in an
  * independent SQLite database file in the users local data directory
- * (ie. ~/.local/share/kraft/kraftindx-<currentDir>.db). It is not stored in the v2 dir, because
+ * (ie. ~/.local/share/kraft/kraftindx-<currentDir>-<pathHash>.db). It is not stored in the v2 dir, because
  * the v2 dir can be shared between users or synced, which SQLite does not support.
  *
  * It is a drop-in replacement for XmlDocIndex with the same interface.
@@ -91,8 +91,8 @@ public:
     // all digests in the index, sorted by document date, newest first
     QList<DocDigest> allDigests();
 
-    // re-scans the xml files to pick up changes made by others, ie. through syncing.
-    // Returns true if the index was changed.
+    // re-scans the document xml files to pick up changes made by others, ie. through syncing.
+    // Returns true if the index was changed, also by another process since the last call.
     bool refresh();
 
     // the file name of the index database for the current v2 dir
@@ -125,10 +125,12 @@ private:
     int updateIndexFromXml();
     void buildDateMap();
     void initIndex();
+    qint64 dataVersion() const;
 
     static QString subPathForDoc(KraftDoc *doc);
 
     static QMultiMap<QDate, QString> _dateMap;
+    static qint64 _dataVersion;
 };
 
 #endif // XMLINDEXDB_H

@@ -15,6 +15,7 @@
  *                                                                         *
  ***************************************************************************/
 #include <QDir>
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QStandardPaths>
@@ -36,6 +37,7 @@ const QString XmlIndexDb::ConnectionName = QStringLiteral("kraftXmlIndex");
 const int XmlIndexDb::SchemaVersion = 3;
 
 QMultiMap<QDate, QString> XmlIndexDb::_dateMap = QMultiMap<QDate, QString>();
+qint64 XmlIndexDb::_dataVersion{0};
 
 namespace {
 const QString DocColumns = QStringLiteral("uuid, ident, docType, docDate, subPath, lastModified, clientUid, clientAddress, prjtLabel, state, whiteboard");
@@ -67,6 +69,7 @@ QSqlDatabase XmlIndexDb::db() const
 // users or synced, which does not work with a SQLite database.
 // There is one index database per v2 dir, named after the current dir snippet of the
 // v2 dir as stored in Kraft2.ini, which is the same for all users of a shared v2 dir.
+// The snippet is short and stays the same in a copied data tree, so a hash of the path is added.
 QString XmlIndexDb::indexDbFile()
 {
     const QString currDir = DefaultProvider::self()->currentV2DirUniqueSnippet();
@@ -75,7 +78,10 @@ QString XmlIndexDb::indexDbFile()
     QDir dir{dataDir};
     dir.mkpath(dataDir);
 
-    return dir.absoluteFilePath(QStringLiteral("kraftindx-%1.db").arg(currDir));
+    const QString v2Root = QDir(DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::Root)).canonicalPath();
+    const QString pathHash = QString::fromLatin1(QCryptographicHash::hash(v2Root.toUtf8(), QCryptographicHash::Sha1).toHex().left(12));
+
+    return dir.absoluteFilePath(QStringLiteral("kraftindx-%1-%2.db").arg(currDir, pathHash));
 }
 
 void XmlIndexDb::initIndex()
@@ -97,17 +103,30 @@ void XmlIndexDb::initIndex()
     updateIndexFromXml();
     qDebug() << "Updated the index database in" << timer.elapsed() << "msec";
 
+    _dataVersion = dataVersion();
     buildDateMap();
 }
 
+// Changes whenever another connection, ie. a second Kraft process of the same user,
+// has committed to the index database. Own commits do not change it.
+qint64 XmlIndexDb::dataVersion() const
+{
+    QSqlQuery q(db());
+    return execOrWarn(q, QStringLiteral("PRAGMA data_version")) && q.next() ? q.value(0).toLongLong() : 0;
+}
+
+// refreshes
 bool XmlIndexDb::refresh()
 {
     if (!db().isOpen()) {
         return false;
     }
-    if (updateIndexFromXml() == 0) {
+    const int changed = updateIndexFromXml();
+    const qint64 version = dataVersion();
+    if (changed == 0 && version == _dataVersion) {
         return false;
     }
+    _dataVersion = version;
     buildDateMap();
     return true;
 }
