@@ -40,6 +40,8 @@
 #include "xmlindexdb.h"
 #include "stringutil.h"
 
+#include <algorithm>
+
 using namespace KraftXml;
 
 const QString DocumentSaverXML::TaxReducedStr = QStringLiteral("Reduced");
@@ -730,9 +732,18 @@ bool DocumentSaverXML::loadFromFile(const QFileInfo& xmlFile, KraftDoc *doc, boo
     QDomDocument _domDoc;
 
     const QByteArray arr = file.readAll();
-    QDomDocument::ParseResult pe = _domDoc.setContent(arr);
+    // Documents converted from the database by older versions can contain control characters,
+    // which are invalid in XML. Dropping these bytes is safe, they never are part of an UTF-8 sequence.
+    QByteArray content{arr};
+    content.erase(std::remove_if(content.begin(), content.end(),
+                                 [](char c) {
+                                     const uchar u = static_cast<uchar>(c);
+                                     return u < 0x20 && c != '\t' && c != '\n' && c != '\r';
+                                 }),
+                  content.end());
+    QDomDocument::ParseResult pe = _domDoc.setContent(content);
     if (!pe) {
-        qDebug() << "Unable to set file content as xml:" << pe.errorMessage << "in line"<<pe.errorLine;
+        qWarning() << "Unable to set file content as xml:" << xmlFile.filePath() << pe.errorMessage << "in line" << pe.errorLine;
         file.close();
         return false;
     }

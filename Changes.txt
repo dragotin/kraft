@@ -20,6 +20,8 @@ Changes since version 2.1.0: #######################################
   removed by other users
 - Fix: Saving a document that was changed by another user in the meantime
   is refused, the editor stays open instead of losing the changes
+- Fix: Documents with control characters in texts, ie. converted from the
+  old database, could not be loaded and were missing in the list
 - Improvement: The document index is stored per user in the local data
   directory, no longer in the shared Kraft data directory
 - Fix: Number cycles can not hand out the same document number twice

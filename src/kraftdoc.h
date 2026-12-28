@@ -357,9 +357,11 @@ public:
     // returns false if the state does not allow to delete or if saving failed
     bool slotDeleteDoc();
 
+    /** saves the document under filename and format.*/
+    bool saveDocument();
 
 Q_SIGNALS:
-    void saved(bool);
+    void saved(bool, QString);
 
 protected:
     /** closes the current document FIXME: remove and put to destructor */
@@ -370,9 +372,6 @@ protected:
 
     /** fetch the document from database back FIXME needs a loader */
     bool reloadDocument(DocumentSaverBase &loader);
-
-    /** saves the document under filename and format.*/
-    bool saveDocument(DocumentSaverBase &saver);
 
 private:
     /** deletes the document's contents */

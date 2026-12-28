@@ -505,6 +505,42 @@ private Q_SLOTS:
         QCOMPARE(indx.xmlPathByUuid(doc.uuid()).filePath(), newXml);
     }
 
+    // control characters, ie. from the old database, must not make a document unreadable
+    void controlCharsAreDropped()
+    {
+        DocumentSaverXML xmlSaver;
+        KraftDoc doc;
+        doc.setDate(QDate(2024, 11, 1));
+        doc.setDocType("Rechnung");
+        const QString salut{"Sehr geehrte Frau Müller,"};
+        doc.setSalut(QChar(0) + salut + QChar(3));
+        doc.setAddress("Line 1\nLine 2");
+        QVERIFY(xmlSaver.saveDocument(&doc));
+
+        // written without them
+        QFile file(xmlSaver.lastSavedFileName());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QByteArray content = file.readAll();
+        file.close();
+        QVERIFY(!content.contains('\0'));
+        QVERIFY(!content.contains('\x03'));
+
+        // a file that already has one can be loaded and saved
+        content.insert(content.indexOf("<salut>") + 7, '\0');
+        QVERIFY(content.contains('\0'));
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(file.write(content), content.size());
+        file.close();
+
+        KraftDoc loaded;
+        QVERIFY(xmlSaver.loadByUuid(doc.uuid(), &loaded));
+        QCOMPARE(loaded.salut(), salut);
+        QCOMPARE(loaded.address(), QString("Line 1\nLine 2"));
+        QVERIFY(xmlSaver.saveDocument(&loaded));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(!file.readAll().contains('\0'));
+    }
+
     void writeErrorIsReported()
     {
         DocumentSaverXML xmlSaver;

@@ -1506,7 +1506,7 @@ bool KraftView::saveChanges()
     // this does not need to be a deep copy
     m_doc->setPositionList(list);
 
-    bool ok = DocumentMan::self()->saveDocument(m_doc);
+    bool ok = m_doc->saveDocument();
     if (!ok) {
         qDebug() << "document saving failed";
         return false;

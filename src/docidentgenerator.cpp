@@ -29,12 +29,12 @@ DocIdentGenerator::DocIdentGenerator(QObject *parent)
 
 }
 
-bool DocIdentGenerator::generate(KraftDoc *doc)
+void DocIdentGenerator::generate(KraftDoc *doc)
 {
     _error.clear();
     if (doc == nullptr) {
         _error = i18n("Ident Generator: Called with empty doc object");
-        return false;
+        return;
     }
 
     const QString dtName = doc->docTypeStr();
@@ -60,7 +60,6 @@ bool DocIdentGenerator::generate(KraftDoc *doc)
     }
 
     Q_EMIT newIdent(ident);
-    return true;
 }
 
 QString DocIdentGenerator::errorStr() const

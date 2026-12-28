@@ -36,12 +36,7 @@ class DocumentMan
     static DocumentMan *self();
     DocGuardedPtr openDocumentByUuid(const QString& uuid);
 
-    // FIXME: Use this to display an error in the main screen if
-    // something fails
-    void setDocProcessingError(const QString& errStr);
-
     // persisting the docs
-    bool saveDocument(KraftDoc* doc);
     bool reloadDocument(KraftDoc* doc);
     void closeDocument(const QString& ident);
 

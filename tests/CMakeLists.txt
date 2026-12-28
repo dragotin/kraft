@@ -136,3 +136,6 @@ target_link_libraries(t_xmldirlister ${test_libs})
 set(TESTS_PATH ${CMAKE_CURRENT_SOURCE_DIR})
 configure_file ("testconfig.h.in" "testconfig.h")
 
+
+# These tests use the same database file __test.db, do not run them in parallel
+set_tests_properties(t_unitman t_attributes t_kraftdoc t_xmlsaver PROPERTIES RESOURCE_LOCK testdb)

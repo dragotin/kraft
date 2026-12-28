@@ -28,7 +28,7 @@ class DocIdentGenerator : public QObject
 public:
     explicit DocIdentGenerator(QObject *parent = nullptr);
 
-    bool generate(KraftDoc *doc);
+    void generate(KraftDoc *doc);
 
     // returns an error string if the return string of newIdent is empty
     QString errorStr() const;
