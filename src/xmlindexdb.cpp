@@ -499,6 +499,8 @@ void XmlIndexDb::updateEntry(KraftDoc *doc)
 // Returns the number of changed index entries.
 int XmlIndexDb::updateIndexFromXml()
 {
+    QElapsedTimer et;
+    et.start();
     const QString dir{DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::XmlDocs)};
 
     QFileInfo fi(dir);
@@ -614,6 +616,6 @@ int XmlIndexDb::updateIndexFromXml()
     }
 
     database.commit();
-    qDebug() << "Index update: Read" << cntUpdated << "xml files, removed" << cntRemoved << "entries, total" << seen.size();
+    qDebug() << "Index update: Read" << cntUpdated << "xml files, removed" << cntRemoved << "entries, total" << seen.size() << ", duration" << et.elapsed()<< "msec";
     return cntUpdated + cntRemoved;
 }
