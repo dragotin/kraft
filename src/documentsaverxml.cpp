@@ -71,6 +71,26 @@ bool changedOnDisk(KraftDoc *doc, const QString &fileName)
     return !file.open(QIODevice::ReadOnly) || contentHash(file.readAll()) != doc->fileHash();
 }
 
+// The newest file of the document on disk. The index of this user does not know yet if another user moved
+// the document, and the old file might still exist. Picks the same file as XmlIndexDb::updateIndexFromXml().
+// Must be called while holding the lock of the document.
+QFileInfo currentXmlFile(const QString &uuid, const QFileInfo &indexed)
+{
+    QFileInfo newest{indexed};
+    const QDir::Filters filter{QDir::Dirs | QDir::NoDotAndDotDot};
+    const QFileInfoList years = QDir(DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::XmlDocs)).entryInfoList(filter);
+    for (const QFileInfo &year : years) {
+        const QFileInfoList months = QDir(year.filePath()).entryInfoList(filter);
+        for (const QFileInfo &month : months) {
+            const QFileInfo fi(QDir(month.filePath()).filePath(uuid + ".xml"));
+            if (fi.exists() && (!newest.exists() || fi.lastModified() > newest.lastModified())) {
+                newest = fi;
+            }
+        }
+    }
+    return newest;
+}
+
 int xmlAppendItemsToGroup( QDomDocument& xmldoc, QDomElement itemGroupElem, KraftDoc *doc)
 {
 /*
@@ -627,6 +647,9 @@ bool DocumentSaverXML::saveDocument(KraftDoc *doc)
     if (lock.lock()) {
         // remember the indexed files, the date might have moved the doc to another month folder
         oldXml = indx.xmlPathByUuid(doc->uuid());
+        if (!doc->fileHash().isEmpty()) {
+            oldXml = currentXmlFile(doc->uuid(), oldXml);
+        }
         oldPdf = indx.pdfPathByUuid(doc->uuid());
 
         QSaveFile file( xmlFile );
@@ -664,8 +687,12 @@ bool DocumentSaverXML::saveDocument(KraftDoc *doc)
     indx.updateEntry(doc);
     // the new file is written and indexed, now drop the old files. The pdf shows the old date and gets regenerated.
     if (!oldXml.filePath().isEmpty() && oldXml.absoluteFilePath() != QFileInfo(xmlFile).absoluteFilePath()) {
-        QFile::remove(oldXml.absoluteFilePath());
-        QFile::remove(oldPdf.absoluteFilePath());
+        for (const QString &fileName : {oldXml.absoluteFilePath(), oldPdf.absoluteFilePath()}) {
+            QFile oldFile(fileName);
+            if (oldFile.exists() && !oldFile.remove()) {
+                qWarning() << "Could not remove the old file" << fileName << oldFile.errorString();
+            }
+        }
     }
     if (newState) {
         // the state is set to Draft for saving

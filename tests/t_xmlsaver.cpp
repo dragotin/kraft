@@ -529,6 +529,46 @@ private Q_SLOTS:
         QCOMPARE(indx.xmlPathByUuid(doc.uuid()).filePath(), newXml);
     }
 
+    // Another user moved and finalized the document, but removing the old file failed. The index
+    // still has the old file, which is unchanged. Saving must not win over the finalized version.
+    void staleIndexDoesNotHideMovedDocument()
+    {
+        DocumentSaverXML xmlSaver;
+        KraftDoc doc;
+        doc.setDate(QDate(2024, 5, 20));
+        doc.setDocType("Rechnung");
+        QVERIFY(xmlSaver.saveDocument(&doc));
+        const QString oldXml = xmlSaver.lastSavedFileName();
+
+        KraftDoc stale;
+        QVERIFY(xmlSaver.loadByUuid(doc.uuid(), &stale));
+
+        // the version of the other user, written without updating the index of this user
+        QFile file(oldXml);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QByteArray content = file.readAll();
+        file.close();
+        QVERIFY(content.contains("Draft"));
+        content.replace("Draft", "Final").replace("2024-05-20", "2024-06-20");
+        KraftDoc moved;
+        moved.setUuid(doc.uuid());
+        moved.setDate(QDate(2024, 6, 20));
+        QFile movedFile(xmlSaver.xmlDocFileName(&moved));
+        QTest::qSleep(20); // a newer modification time than the old file
+        QVERIFY(movedFile.open(QIODevice::WriteOnly));
+        QCOMPARE(movedFile.write(content), content.size());
+        movedFile.close();
+
+        QTest::qSleep(20);
+        const bool saved = xmlSaver.saveDocument(&stale);
+
+        XmlIndexDb indx;
+        indx.refresh();
+        QCOMPARE(indx.xmlPathByUuid(doc.uuid()).filePath(), movedFile.fileName());
+        QVERIFY(!saved);
+        QVERIFY(!xmlSaver.lastError().isEmpty());
+    }
+
     // control characters, ie. from the old database, must not make a document unreadable
     void controlCharsAreDropped()
     {
