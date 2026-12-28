@@ -15,6 +15,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <QRegularExpression>
 #include <QString>
 #include <QLocale>
 #include <QDate>
@@ -28,8 +29,10 @@ namespace KraftXml {
 
 QDomElement textElement(QDomDocument& doc, const QString& name, const QString& value )
 {
+    // Control characters are not allowed in XML, the written file could not be read again.
+    static const QRegularExpression invalidChars{QStringLiteral("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]")};
     QDomElement elem = doc.createElement( name );
-    QDomText t = doc.createTextNode(value);
+    QDomText t = doc.createTextNode(QString(value).remove(invalidChars));
     elem.appendChild( t );
     return elem;
 }

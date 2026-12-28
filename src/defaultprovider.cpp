@@ -526,6 +526,26 @@ QString DefaultProvider::kraftV2Subdir(KraftV2Dir dir)
     return subdir;
 }
 
+QString DefaultProvider::currentV2DirUniqueSnippet()
+{
+    const QDir v2Dir{kraftV2Dir(KraftV2Dir::Root)};
+    QDir baseDir{v2Dir};
+    QString re;
+
+    if (baseDir.cdUp()) {
+        const QFileInfo fi(baseDir, SyncedSettingsFileName);
+        if (fi.exists()) {
+            const QSettings settings(fi.absoluteFilePath(), QSettings::NativeFormat);
+            re = settings.value(SyncedSettingsCurrDirEntry, QString()).toString();
+        }
+    }
+    // no settings file, ie. in tests: the current dir is the last path component
+    if (re.isEmpty()) {
+        re = v2Dir.dirName();
+    }
+    return re;
+}
+
 // Usually baseDir is empty, but not for test cases.
 QString DefaultProvider::kraftV2Dir(KraftV2Dir dir)
 {

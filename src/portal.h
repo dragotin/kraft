@@ -150,6 +150,7 @@ class Portal : public QMainWindow
 
   private:
     void createView( DocGuardedPtr );
+    void connectSaved(KraftDoc *doc, const QString& errHeader);
     void createROView( DocGuardedPtr );
     void startupChecksPostAssistant();
     void showTemplateVarsUuid(const QString& uuid);

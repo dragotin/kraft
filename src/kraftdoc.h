@@ -208,6 +208,7 @@ public:
     QString address() const { return mAddress; }
     void setAddress( const QString& adr ) { mAddress = adr; }
 
+    // returns either empty or a valid ident. Make sure to translate empty as "draft"
     QString ident() const;
     void setIdent( const QString& str ) { mIdent = str; }
 
@@ -333,6 +334,11 @@ public:
 
     KraftDocState& state() { return _state; }
 
+    // Hash of the document file as it was last loaded or saved, to detect changes made
+    // by other users. Empty if the document was not stored yet.
+    QByteArray fileHash() const { return _fileHash; }
+    void setFileHash(const QByteArray &hash) { _fileHash = hash; }
+
     bool individualTaxesDocument() const;
     bool fullTaxesDocument() const;
     bool reducedTaxesDocument() const;
@@ -348,11 +354,14 @@ public:
     void finalize();
     void slotNewIdent(const QString&);
 
-    void slotDeleteDoc();
+    // returns false if the state does not allow to delete or if saving failed
+    bool slotDeleteDoc();
 
+    /** saves the document under filename and format.*/
+    bool saveDocument();
 
 Q_SIGNALS:
-    void saved(bool);
+    void saved(bool, QString);
 
 protected:
     /** closes the current document FIXME: remove and put to destructor */
@@ -363,9 +372,6 @@ protected:
 
     /** fetch the document from database back FIXME needs a loader */
     bool reloadDocument(DocumentSaverBase &loader);
-
-    /** saves the document under filename and format.*/
-    bool saveDocument(DocumentSaverBase &saver);
 
 private:
     /** deletes the document's contents */
@@ -404,6 +410,7 @@ private:
     DocPositionList mPositions;
     DBIdList mRemovePositions;
     KraftDocState   _state;
+    QByteArray      _fileHash;
 
     double _fullTax, _redTax;
     friend class DocumentMan;

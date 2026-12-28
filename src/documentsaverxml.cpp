@@ -16,6 +16,7 @@
  ***************************************************************************/
 
 // include files for Qt
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QSqlQuery>
 #include <QDir>
@@ -24,9 +25,12 @@
 #include <QSaveFile>
 #include <qelapsedtimer.h>
 
+#include <KLocalizedString>
+
 #include "models/docbasemodel.h"
 
 #include "documentsaverxml.h"
+#include "xmlfilelock.h"
 #include "docposition.h"
 #include "docdigest.h"
 #include "kraftdoc.h"
@@ -35,6 +39,8 @@
 #include "kraftattrib.h"
 #include "xmlindexdb.h"
 #include "stringutil.h"
+
+#include <algorithm>
 
 using namespace KraftXml;
 
@@ -48,6 +54,42 @@ namespace {
 // ie. from a document that was written before the time of day was stored.
 const QTime StartOfDay{0, 0, 0};
 const QTime EndOfDay{23, 59, 59};
+
+QByteArray contentHash(const QByteArray &content)
+{
+    return QCryptographicHash::hash(content, QCryptographicHash::Sha1);
+}
+
+// true if the file is not the version the document was loaded from anymore, or is gone.
+// Must be called while holding the lock of the document.
+bool changedOnDisk(KraftDoc *doc, const QString &fileName)
+{
+    if (doc->fileHash().isEmpty()) {
+        return false; // not stored yet
+    }
+    QFile file(fileName);
+    return !file.open(QIODevice::ReadOnly) || contentHash(file.readAll()) != doc->fileHash();
+}
+
+// The newest file of the document on disk. The index of this user does not know yet if another user moved
+// the document, and the old file might still exist. Picks the same file as XmlIndexDb::updateIndexFromXml().
+// Must be called while holding the lock of the document.
+QFileInfo currentXmlFile(const QString &uuid, const QFileInfo &indexed)
+{
+    QFileInfo newest{indexed};
+    const QDir::Filters filter{QDir::Dirs | QDir::NoDotAndDotDot};
+    const QFileInfoList years = QDir(DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::XmlDocs)).entryInfoList(filter);
+    for (const QFileInfo &year : years) {
+        const QFileInfoList months = QDir(year.filePath()).entryInfoList(filter);
+        for (const QFileInfo &month : months) {
+            const QFileInfo fi(QDir(month.filePath()).filePath(uuid + ".xml"));
+            if (fi.exists() && (!newest.exists() || fi.lastModified() > newest.lastModified())) {
+                newest = fi;
+            }
+        }
+    }
+    return newest;
+}
 
 int xmlAppendItemsToGroup( QDomDocument& xmldoc, QDomElement itemGroupElem, KraftDoc *doc)
 {
@@ -561,12 +603,17 @@ XML::Totals DocumentSaverXML::getLastTotals() const
 bool DocumentSaverXML::saveDocument(KraftDoc *doc)
 {
     bool result = false;
+    _lastError.clear();
     if( ! doc ) return result;
 
     QDateTime saveLastModified = doc->lastModified();
     if (!_archiveMode) {
         doc->setLastModified(QDateTime::currentDateTime());
     }
+
+    // remember what is changed below, to restore it if saving fails
+    const KraftDocState::State saveState = doc->state().state();
+    const QString saveIdent = doc->ident();
 
     bool newState{false};
     if (doc->state().isNew()) {
@@ -583,56 +630,81 @@ bool DocumentSaverXML::saveDocument(KraftDoc *doc)
     doc->createUuid(); // create a UUID just in case...
 
     QDomDocument xmldoc = xmlDocument(doc);
-    const QString xml = xmldoc.toString();
+    const QByteArray xml = xmldoc.toString().toUtf8();
     const QString xmlFile = xmlDocFileName(doc);
 
-    // remember the indexed files, the date might have moved the doc to another month folder
     XmlIndexDb indx;
     QFileInfo oldXml, oldPdf;
-    if (!newState) {
-        oldXml = indx.xmlPathByUuid(doc->uuid());
-        oldPdf = indx.pdfPathByUuid(doc->uuid());
-    }
 
     qDebug () << "Storing XML to " << xmlFile;
 
+    // The v2 dir might be shared with other users, lock the file while writing.
+    // The lock is held until the index is updated, so that the index gets the
+    // file stamp of this version and not of a version written by somebody else.
+    // The lock is named after the uuid only, because the path changes with the document date.
     bool re{false};
-    QSaveFile file( xmlFile );
-    if (file.open( QIODevice::WriteOnly | QIODevice::Text) ) {
-        re = file.write(xml.toUtf8());
-
-        if (re) {
-            re = file.commit();
+    XmlFileLock lock(QDir(DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::XmlDocs)).filePath(doc->uuid() + ".xml"));
+    if (lock.lock()) {
+        // remember the indexed files, the date might have moved the doc to another month folder
+        oldXml = indx.xmlPathByUuid(doc->uuid());
+        if (!doc->fileHash().isEmpty()) {
+            oldXml = currentXmlFile(doc->uuid(), oldXml);
         }
+        oldPdf = indx.pdfPathByUuid(doc->uuid());
+
+        QSaveFile file( xmlFile );
+        if (changedOnDisk(doc, oldXml.filePath().isEmpty() ? xmlFile : oldXml.filePath())) {
+            qWarning() << "Document was changed by somebody else since it was loaded:" << doc->uuid();
+            _lastError = i18n("The document was changed or removed by another user since you opened it.");
+        } else if (file.open( QIODevice::WriteOnly | QIODevice::Text) ) {
+            re = file.write(xml) == xml.size();
+
+            if (re) {
+                re = file.commit();
+            }
+        }
+        if (!re && _lastError.isEmpty()) {
+            _lastError = i18n("The file %1 could not be written: %2", xmlFile, file.errorString());
+        }
+    } else if (lock.lastResult() == XmlFileLock::Result::LockedByOther) {
+        qWarning() << "Document file is locked by" << lock.holder();
+        _lastError = i18n("The document is currently being saved by another user. Please try again.");
+    } else {
+        _lastError = i18n("The document could not be locked for saving: %1", lock.errorString());
     }
     if (!re) {
-        qDebug () << "Saving failed";
+        qWarning() << "Saving failed:" << _lastError;
         doc->setLastModified(saveLastModified);
+        doc->state().setState(saveState);
+        doc->setIdent(saveIdent);
         return false;
     }
 
-
     _lastSaveFile = xmlFile;
+    doc->setFileHash(contentHash(xml));
 
-    const QUrl schemaFile = QUrl::fromLocalFile(DefaultProvider::self()->locateFile("xml/kraftdoc.xsd"));
-    result = verifyXmlFile(schemaFile, xmlFile);
-
-    if (newState) {
-        indx.addEntry(doc);
-    } else {
-        indx.updateEntry(doc);
-        // the new file is written and indexed, now drop the old files. The pdf shows the old date and gets regenerated.
-        if (!oldXml.filePath().isEmpty() && oldXml.absoluteFilePath() != QFileInfo(xmlFile).absoluteFilePath()) {
-            QFile::remove(oldXml.absoluteFilePath());
-            QFile::remove(oldPdf.absoluteFilePath());
+    // index the state that was written to the file, before the caller gets New back
+    indx.updateEntry(doc);
+    // the new file is written and indexed, now drop the old files. The pdf shows the old date and gets regenerated.
+    if (!oldXml.filePath().isEmpty() && oldXml.absoluteFilePath() != QFileInfo(xmlFile).absoluteFilePath()) {
+        for (const QString &fileName : {oldXml.absoluteFilePath(), oldPdf.absoluteFilePath()}) {
+            QFile oldFile(fileName);
+            if (oldFile.exists() && !oldFile.remove()) {
+                qWarning() << "Could not remove the old file" << fileName << oldFile.errorString();
+            }
         }
     }
-
-    // qDebug () << "Saved document no " << doc->docID().toString() << endl;
     if (newState) {
-        // restore the new state in the doc for subsequent funcs - no idea which ones...
+        // the state is set to Draft for saving
         doc->state().setState(KraftDocState::State::New);
     }
+
+    lock.unlock();
+    // qDebug () << "Saved document no " << doc->docID().toString() << endl;
+
+    // Verify the xml file against the XML schema
+    const QUrl schemaFile = QUrl::fromLocalFile(DefaultProvider::self()->locateFile("xml/kraftdoc.xsd"));
+    result = verifyXmlFile(schemaFile, xmlFile);
 
     return result;
 }
@@ -683,9 +755,18 @@ bool DocumentSaverXML::loadFromFile(const QFileInfo& xmlFile, KraftDoc *doc, boo
     QDomDocument _domDoc;
 
     const QByteArray arr = file.readAll();
-    QDomDocument::ParseResult pe = _domDoc.setContent(arr);
+    // Documents converted from the database by older versions can contain control characters,
+    // which are invalid in XML. Dropping these bytes is safe, they never are part of an UTF-8 sequence.
+    QByteArray content{arr};
+    content.erase(std::remove_if(content.begin(), content.end(),
+                                 [](char c) {
+                                     const uchar u = static_cast<uchar>(c);
+                                     return u < 0x20 && c != '\t' && c != '\n' && c != '\r';
+                                 }),
+                  content.end());
+    QDomDocument::ParseResult pe = _domDoc.setContent(content);
     if (!pe) {
-        qDebug() << "Unable to set file content as xml:" << pe.errorMessage << "in line"<<pe.errorLine;
+        qWarning() << "Unable to set file content as xml:" << xmlFile.filePath() << pe.errorMessage << "in line" << pe.errorLine;
         file.close();
         return false;
     }
@@ -714,6 +795,7 @@ bool DocumentSaverXML::loadFromFile(const QFileInfo& xmlFile, KraftDoc *doc, boo
     }
 
     if (ok) {
+        doc->setFileHash(contentHash(arr));
         qDebug() << "*** Kraft document" << xmlFile << "successfully loaded";
     }
     return ok;

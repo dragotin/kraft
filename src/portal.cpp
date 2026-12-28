@@ -661,6 +661,26 @@ void Portal::slotCopyCurrentDocument()
     slotCopyDocument( locId );
 }
 
+// Updates the list or shows the error once the document was saved. The caller keeps the ownership of doc.
+void Portal::connectSaved(KraftDoc *doc, const QString& errHeader)
+{
+    connect(doc, &KraftDoc::saved, this, [this, doc, errHeader](bool ok, const QString& err) {
+        AllDocsView *dv = m_portalView->allDocsView();
+        if (ok) {
+            dv->slotUpdateView(doc);
+            const QString uuid = doc->uuid();
+            if (uuid == _currentSelectedUuid) {
+                slotDocumentSelected(uuid); // updates the actions and re-generates the PDF
+            } else {
+                // ie. a copy: The actions still work on the selected document, do not change them
+                slotGeneratePDF(uuid);
+            }
+        } else {
+            dv->setErrorMsg(errHeader, err);
+        }
+    });
+}
+
 void Portal::slotCopyDocument(const QString& uuid)
 {
     if ( uuid.isEmpty() ) {
@@ -676,6 +696,7 @@ void Portal::slotCopyDocument(const QString& uuid)
 
     auto *wiz = new KraftWizard(this);
     wiz->init(true, oldDocUuid);
+
     connect(wiz, &QDialog::finished, this, [wiz, this, uuid](int result) {
         if (result == QDialog::Accepted) {
             DocGuardedPtr doc = DocumentMan::self()->copyDocument(uuid);
@@ -687,12 +708,10 @@ void Portal::slotCopyDocument(const QString& uuid)
             }
             doc->setAddressUid( wiz->addressUid() );
 
-            bool ok = DocumentMan::self()->saveDocument(doc);
-            if (!ok) {
-                qDebug() << "FAILED to save document" << doc->docIdentifier();
-            }
+            connectSaved(doc, i18n("Could not save the copied document"));
 
-            m_portalView->allDocsView()->slotUpdateView(doc);
+            doc->saveDocument();
+            delete doc;
         }
         wiz->deleteLater();
     });
@@ -817,10 +836,12 @@ void Portal::slotDeleteDoc()
     DocGuardedPtr doc = docman->openDocumentByUuid(uuid);
 
     if (doc) {
+        connectSaved(doc, i18n("Could not delete the document"));
         doc->slotDeleteDoc();
-
-        AllDocsView *dv = m_portalView->allDocsView();
-        dv->slotUpdateView(doc);
+        delete doc;
+    } else {
+        m_portalView->allDocsView()->setErrorMsg(i18n("Could not load document"),
+                                                 i18n("Could not load the document to delete."));
     }
 }
 
@@ -835,6 +856,12 @@ void Portal::slotFinalizeDoc()
     DocumentMan *docman = DocumentMan::self();
     DocGuardedPtr doc = docman->openDocumentByUuid(uuid);
 
+    if (!doc) {
+        AllDocsView *dv = m_portalView->allDocsView();
+        dv->setErrorMsg(i18n("Could not load document"),
+                        i18n("Could not load the document to finalize."));
+        return;
+    }
     auto dia = new QDialog(this);
     dia->setAttribute(Qt::WA_DeleteOnClose);
     Ui::FinalizeDocDialog ui;
@@ -850,17 +877,11 @@ void Portal::slotFinalizeDoc()
 
     if (dia->exec() == QDialog::Accepted) {
         qDebug() << "Finalize doc" << uuid << "confirmed";
-        connect(doc, &KraftDoc::saved, this, [this, doc](bool ok) {
-            Q_UNUSED(ok)
-            AllDocsView *dv = m_portalView->allDocsView();
-            dv->slotUpdateView(doc);
-            const QString uuid = doc->uuid();
-            slotDocumentSelected(uuid); // re-generates PDF and such
-            delete doc;
-        });
+        connectSaved(doc, i18n("Could not finalize the document"));
         doc->finalize();
     }
-    // doc is only deleted in the slot
+    // finalize() is synchronous, saved() was already emitted here
+    delete doc;
 }
 
 void Portal::slotMailDocument()

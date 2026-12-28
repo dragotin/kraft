@@ -23,6 +23,7 @@
 #include <QTableView>
 #include <QVector>
 #include <QStackedWidget>
+#include <QElapsedTimer>
 
 #include "models/datemodel.h"
 #include "docdigest.h"
@@ -33,6 +34,7 @@ class QPushButton;
 class dbID;
 class QContextMenuEvent;
 class QToolBox;
+class QTimer;
 class DocDigestDetailView;
 
 class AllDocsView : public QWidget
@@ -57,6 +59,8 @@ public Q_SLOTS:
 
     void slotBuildView();
     void slotUpdateView(DocGuardedPtr doc);
+    // reloads the document list if documents were changed on disk by others
+    void slotRefreshFromDisk();
 
     void setView(ViewType type);
     void setErrorMsg(const QString& header, const QString& details);
@@ -64,6 +68,8 @@ public Q_SLOTS:
 protected:
     void contextMenuEvent( QContextMenuEvent* );
     QWidget *initializeTreeWidget();
+    void expandCurrentMonth();
+    void selectDocument(const QString& uuid);
 
 protected Q_SLOTS:
     void slotCurrentChanged( QModelIndex, QModelIndex );
@@ -86,6 +92,9 @@ private:
 
     DocumentFilterModel *mTableModel;
     DocumentFilterModel *mDateModel;
+
+    QTimer *mRefreshTimer;
+    QElapsedTimer mLastRefresh;
 
     QMenu *mAllMenu;
 

@@ -20,6 +20,7 @@
 
 // include files
 #include <qobject.h>
+#include <QString>
 
 /**
  *
@@ -44,6 +45,12 @@ public:
 
     // methods needed by the document view models
     virtual int addDigestsToModel(DocBaseModel* model) = 0;
+
+    // translated reason why the last saveDocument() failed, empty if it succeeded
+    QString lastError() const { return _lastError; }
+
+protected:
+    QString _lastError;
 };
 
 #endif

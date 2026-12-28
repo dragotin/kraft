@@ -115,10 +115,9 @@ NumberCycleDialog::NumberCycleDialog( QWidget *parent, const QString& initType )
 
 void NumberCycleDialog::loadCycles()
 {
-    NumberCycles ncs;
     mBaseWidget->mCycleListBox->clear();
 
-    for(const auto& nc : ncs.map()) {
+    for(const auto& nc : mNcs.map()) {
         mNumberCycles[nc.name()] = nc;
         mBaseWidget->mCycleListBox->addItem( nc.name() );
     }
@@ -264,10 +263,16 @@ void NumberCycleDialog::accept()
     // get the changed stuff from the gui elements
     updateCycleDataFromGUI();
 
-    NumberCycles ncs;
-    auto res = ncs.saveAll(mNumberCycles);
+    auto res = mNcs.saveAll(mNumberCycles);
 
-    if (res != NumberCycles::SaveResult::SaveOk) {
+    if (res == NumberCycles::SaveResult::Conflict) {
+        QMessageBox::warning(this, i18n("Number Cycles"),
+                             i18n("The number cycles were changed by another user while this dialog was open. "
+                                  "Not all changes could be saved. Please open the dialog again and check the values."));
+    } else if (res == NumberCycles::SaveResult::Locked) {
+        QMessageBox::warning(this, i18n("Number Cycles"),
+                             i18n("The number cycles are currently in use by another user. Not all changes could be saved."));
+    } else if (res != NumberCycles::SaveResult::SaveOk) {
         qDebug() << "Saving numbercycles failed!";
     }
     QDialog::accept();

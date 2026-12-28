@@ -170,7 +170,7 @@ private:
   void setupTextsView();
   void setMappingId( QWidget *, int );
   void setupMappers();
-  void saveChanges();
+  bool saveChanges();
   void discardChanges();
   QDate editorDueDate() const;
   void presetBuyerRef();

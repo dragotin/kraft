@@ -28,8 +28,6 @@
 #include "kraftdoc.h"
 #include "docposition.h"
 #include "defaultprovider.h"
-#include "documentman.h"
-#include "documentman.h"
 #include "kraftdb.h"
 #include "format.h"
 #include "unitmanager.h"
@@ -341,12 +339,15 @@ bool KraftDoc::reloadDocument(DocumentSaverBase &loader)
     return openDocument(loader, uuid);
 }
 
-bool KraftDoc::saveDocument(DocumentSaverBase& saver)
+bool KraftDoc::saveDocument()
 {
     bool result = false;
 
+    DocumentSaverBase &saver = DefaultProvider::self()->documentPersister();
+
     result = saver.saveDocument(this);
 
+    QString err;
     if(result) {
         if ( state().isNew() ) {
             setLastModified( QDateTime::currentDateTime() );
@@ -364,10 +365,11 @@ bool KraftDoc::saveDocument(DocumentSaverBase& saver)
             }
         }
         setModified(false);
+    } else {
+        err = saver.lastError();
     }
 
-    Q_EMIT saved(result);
-
+    Q_EMIT(saved(result, err));
     // FIXME - add this check
     // if (res) {
     //    _emitDBChangeSignal = false; // block sending of the signal
@@ -425,7 +427,7 @@ QString KraftDoc::docIdentifier() const
         re = i18nc("First document type, second date", "%1 from %2 (Draft)", docTypeStr(), dateStr());
     } else {
         // both components are already translated.
-        re = QString("%1 %2").arg(docTypeStr()).arg(ident());
+        re = QString("%1 %2").arg(docTypeStr()).arg(ident().isEmpty() ? i18n("draft") : ident());
         // re = i18nc("First argument is the doctype, like Invoice, followed by the ID", "%1 %2", docType(), ident());
     }
     return re;
@@ -625,8 +627,6 @@ QString KraftDoc::reducedTaxPercentStr() const
 
 QString KraftDoc::ident() const
 {
-    if (mIdent.isEmpty())
-        return QStringLiteral("draft");
     return mIdent;
 }
 
@@ -718,6 +718,7 @@ void KraftDoc::finalize()
     auto nowState = state().state();
 
     if (nowState == KraftDocState::State::Final) {
+        Q_EMIT(saved(false, i18n("The document is already in final state")));
         qDebug() << "Document is already in final state";
         return;
     }
@@ -725,6 +726,8 @@ void KraftDoc::finalize()
     QList<KraftDocState::State> allowed = KraftDocState::validFollowStates(nowState);
     if (!allowed.contains(KraftDocState::State::Final)) {
         qDebug() << "Document is in wrong state to be finalized" << state().stateString();
+        // the receiver might delete this document, do not access it afterwards
+        Q_EMIT(saved(false, i18n("The document is in wrong state to be finalized")));
         return;
     }
 
@@ -736,46 +739,42 @@ void KraftDoc::finalize()
 
 void KraftDoc::slotNewIdent(const QString& ident)
 {
-    DocumentMan *man = DocumentMan::self();
     auto generator = qobject_cast<DocIdentGenerator*>(sender());
 
     if (ident.isEmpty()) {
         const QString errStr = generator->errorStr();
-
-        // Error state - FIXME: Somehow display the error
-        man->setDocProcessingError(errStr);
+        Q_EMIT(saved(false, errStr));
     } else {
         // a new ident is here. Lets set it and save the doc.
         setIdent(ident);
         state().setState(KraftDocState::State::Final);
 
-        man->saveDocument(this);
+        // saveDocument() emits the saved() signal on its own
+        saveDocument();
     }
     delete generator;
 }
 
-void KraftDoc::slotDeleteDoc()
+bool KraftDoc::slotDeleteDoc()
 {
     auto nowState = state().state();
 
-    if (nowState == KraftDocState::State::Final) {
-        qDebug() << "Document is in final state, can not be deleted";
-        return;
-    }
     if (nowState == KraftDocState::State::Deleted) {
+        Q_EMIT(saved(false, i18n("Document is already in deleted state.")));
         qDebug() << "Document is already in deleted state";
-        return;
+        return false;
     }
 
     QList<KraftDocState::State> allowed = KraftDocState::validFollowStates(nowState);
     if (!allowed.contains(KraftDocState::State::Deleted)) {
         qDebug() << "Document state can not be followed by Deleted state" << state().stateString();
-        return;
+        // the receiver might delete this document, do not access it afterwards
+        Q_EMIT(saved(false, i18n("A document in the state %1 can not be deleted.", state().stateStringI18n())));
+        return false;
     }
     state().setState(KraftDocState::State::Deleted);
-
-    DocumentMan *man = DocumentMan::self();
-    man->saveDocument(this);
+    // saveDocument() emits the saved() signal on its own
+    return saveDocument();
 }
 
 Geld KraftDoc::fullTaxNettoSum() const

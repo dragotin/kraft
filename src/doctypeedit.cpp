@@ -52,8 +52,7 @@ DocTypeEdit::DocTypeEdit( QWidget *parent )
             this,  &DocTypeEdit::slotDocTypeSelected);
 
 
-    DocTypes dts;
-    _dts = dts.map();
+    _dts = mDocTypes.map();
     QStringList types = _dts.keys();
     mTypeListBox->clear();
     mTypeListBox->addItems( types );
@@ -233,7 +232,6 @@ void DocTypeEdit::slotEditDocType()
     dt.setName(newName);
     _dts.insert(newName, dt);
     _dts.remove(currName);
-    mRemovedTypes.append(currName);
 
 }
 
@@ -252,7 +250,6 @@ void DocTypeEdit::slotRemoveDocType()
     Q_ASSERT(_dts.keys().contains(currName));
     const DocType dt = _dts[currName];
     _dts.remove(currName);
-    mRemovedTypes.append(currName);
     delete currItem;
 
 }
@@ -411,12 +408,18 @@ void DocTypeEdit::slotNumberCycleChanged( const QString& newCycle )
 
 void DocTypeEdit::saveDocTypes()
 {
-    DocTypes dts;
-    const auto res = dts.saveAll(_dts);
-    for (const auto &rf : mRemovedTypes) {
-        dts.remove(rf);
+    const auto res = mDocTypes.saveAll(_dts);
+
+    if (res == DocTypes::SaveResult::Conflict) {
+        QMessageBox::warning(this, i18n("Document Types"),
+                             i18n("The document types were changed by another user in the meantime. "
+                                  "Not all changes could be saved. Please open the settings again and check the values."));
+    } else if (res == DocTypes::SaveResult::Locked) {
+        QMessageBox::warning(this, i18n("Document Types"),
+                             i18n("The document types are currently in use by another user. Not all changes could be saved."));
+    } else if (res != DocTypes::SaveResult::SaveOk) {
+        qDebug() << "Saving document types failed";
     }
-    Q_UNUSED(res) // FIXME
 }
 
 

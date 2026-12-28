@@ -14,6 +14,20 @@ Changes since version 2.1.0: #######################################
   and footer texts
 - Feature: Buyer reference (BT-10) is entered in the document footer,
   preset from the customer. The XRechnung dialog is gone
+- Feature: Multiple users can work with the same Kraft data directory on
+  a shared file system (NFS, SMB). Files are locked while saving
+- Feature: The document list picks up documents added, changed or
+  removed by other users
+- Fix: Saving a document that was changed by another user in the meantime
+  is refused, the editor stays open instead of losing the changes
+- Fix: Documents with control characters in texts, ie. converted from the
+  old database, could not be loaded and were missing in the list
+- Improvement: The document index is stored per user in the local data
+  directory, no longer in the shared Kraft data directory
+- Fix: Number cycles can not hand out the same document number twice
+  anymore when several users create documents at the same time
+- Fix: Number cycle and document type settings do not overwrite changes
+  of other users, a warning is shown instead
 - Improvement: XRechnung export checks seller, buyer and document
   data and names what is missing instead of writing an invalid file
 - Improvement: XRechnung file name proposal contains the document

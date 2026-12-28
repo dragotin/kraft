@@ -201,6 +201,27 @@ private Q_SLOTS:
         QCOMPARE(doc.state().state(), KraftDocState::State::Deleted);
     }
 
+    // A receiver might delete the document in the slot connected to saved().
+    // An access after that is only detected reliably with a memory checker, ie. ASAN.
+    void docDeletedInSavedSlot()
+    {
+        int failed{0};
+        auto newDoc = [&failed](KraftDocState::State state) {
+            auto *doc = new KraftDoc;
+            doc->state().setState(state);
+            connect(doc, &KraftDoc::saved, doc, [doc, &failed](bool ok, const QString &err) {
+                if (!ok && !err.isEmpty())
+                    failed++;
+                delete doc;
+            });
+            return doc;
+        };
+        newDoc(KraftDocState::State::Deleted)->finalize();
+        QCOMPARE(failed, 1);
+        newDoc(KraftDocState::State::Retracted)->slotDeleteDoc();
+        QCOMPARE(failed, 2);
+    }
+
 private:
     QTemporaryDir _dir;
 };
