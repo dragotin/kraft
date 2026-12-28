@@ -505,6 +505,30 @@ private Q_SLOTS:
         QCOMPARE(indx.xmlPathByUuid(doc.uuid()).filePath(), newXml);
     }
 
+    // a new document keeps the state New after saving. Saving the same object again
+    // with a date in another month is no conflict, and moves the document.
+    void monthChangeOfNewDocument()
+    {
+        DocumentSaverXML xmlSaver;
+        KraftDoc doc;
+        doc.setDate(QDate(2024, 3, 20));
+        doc.setDocType("Rechnung");
+        QVERIFY(xmlSaver.saveDocument(&doc));
+        QVERIFY(doc.state().isNew());
+        const QString oldXml = xmlSaver.lastSavedFileName();
+
+        doc.setDate(QDate(2024, 4, 20));
+        QVERIFY2(xmlSaver.saveDocument(&doc), qPrintable(xmlSaver.lastError()));
+        QVERIFY(doc.state().isNew());
+        const QString newXml = xmlSaver.lastSavedFileName();
+        QVERIFY(newXml != oldXml);
+        QVERIFY(QFileInfo::exists(newXml));
+        QVERIFY(!QFileInfo::exists(oldXml));
+
+        XmlIndexDb indx;
+        QCOMPARE(indx.xmlPathByUuid(doc.uuid()).filePath(), newXml);
+    }
+
     // control characters, ie. from the old database, must not make a document unreadable
     void controlCharsAreDropped()
     {

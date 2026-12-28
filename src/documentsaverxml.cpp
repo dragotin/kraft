@@ -626,10 +626,8 @@ bool DocumentSaverXML::saveDocument(KraftDoc *doc)
     XmlFileLock lock(QDir(DefaultProvider::self()->kraftV2Dir(DefaultProvider::KraftV2Dir::XmlDocs)).filePath(doc->uuid() + ".xml"));
     if (lock.lock()) {
         // remember the indexed files, the date might have moved the doc to another month folder
-        if (!newState) {
-            oldXml = indx.xmlPathByUuid(doc->uuid());
-            oldPdf = indx.pdfPathByUuid(doc->uuid());
-        }
+        oldXml = indx.xmlPathByUuid(doc->uuid());
+        oldPdf = indx.pdfPathByUuid(doc->uuid());
 
         QSaveFile file( xmlFile );
         if (changedOnDisk(doc, oldXml.filePath().isEmpty() ? xmlFile : oldXml.filePath())) {
@@ -662,18 +660,16 @@ bool DocumentSaverXML::saveDocument(KraftDoc *doc)
     _lastSaveFile = xmlFile;
     doc->setFileHash(contentHash(xml));
 
+    // index the state that was written to the file, before the caller gets New back
+    indx.updateEntry(doc);
+    // the new file is written and indexed, now drop the old files. The pdf shows the old date and gets regenerated.
+    if (!oldXml.filePath().isEmpty() && oldXml.absoluteFilePath() != QFileInfo(xmlFile).absoluteFilePath()) {
+        QFile::remove(oldXml.absoluteFilePath());
+        QFile::remove(oldPdf.absoluteFilePath());
+    }
     if (newState) {
-        // index the state that was written to the file, before the caller gets New back
         // the state is set to Draft for saving
-        indx.addEntry(doc);
         doc->state().setState(KraftDocState::State::New);
-    } else {
-        indx.updateEntry(doc);
-        // the new file is written and indexed, now drop the old files. The pdf shows the old date and gets regenerated.
-        if (!oldXml.filePath().isEmpty() && oldXml.absoluteFilePath() != QFileInfo(xmlFile).absoluteFilePath()) {
-            QFile::remove(oldXml.absoluteFilePath());
-            QFile::remove(oldPdf.absoluteFilePath());
-        }
     }
 
     lock.unlock();
