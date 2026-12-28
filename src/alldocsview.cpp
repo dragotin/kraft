@@ -357,7 +357,7 @@ void AllDocsView::selectDocument(const QString& uuid)
 
     const QModelIndex start = model->index(0, DocumentModel::Document_Uuid, QModelIndex());
     const QModelIndexList hits = model->match(start, Qt::DisplayRole, uuid, 1,
-                                              Qt::MatchExactly | Qt::MatchRecursive);
+                                              isTable ? Qt::MatchExactly : Qt::MatchExactly | Qt::MatchRecursive);
     if (hits.isEmpty()) {
         return; // the document was removed
     }
